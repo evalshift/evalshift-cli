@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "evalshift"
 version = "1.7.0"
-description = "Run your prompts on two LLMs and find out, with statistical confidence, what regressed."
+description = "Open-source LLM migration and regression testing for AI agents. Replay real traces on two models and compare outputs, tool calls, cost and latency."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "Lukas Babaliauskas" }]
-keywords = ["llm", "evaluation", "regression-testing", "anthropic", "openai", "gemini", "deepseek", "migration"]
+keywords = ["llm", "evaluation", "regression-testing", "anthropic", "openai", "gemini", "deepseek", "migration", "agents", "tool-calling", "ci"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
