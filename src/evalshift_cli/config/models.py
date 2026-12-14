@@ -15,6 +15,7 @@ gives us real validation and keeps ``mypy --strict`` happy.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Any, Literal, Self
 
@@ -38,6 +39,12 @@ from evalshift_cli.utils.duration import DURATION_FORMS, format_duration, parse_
 # flash-lite-preview tier is intentionally cheap; users who want a
 # stronger judge should override via `evaluators.llm_judge[*].judge_model`.
 DEFAULT_JUDGE_MODEL: str = "gemini-3.1-flash-lite-preview"
+
+#: The config paths of the project-wide model pair. A suite without its own
+#: ``source_model`` / ``target_model`` resolves to these, and messages name
+#: them (see :class:`SuiteModels`).
+DEFAULT_SOURCE_MODEL_KEY: str = "defaults.source_model"
+DEFAULT_TARGET_MODEL_KEY: str = "defaults.target_model"
 
 _REMOVED_THRESHOLDS_MESSAGE = (
     "`thresholds` was removed: it was free-form and gated nothing. "
@@ -753,6 +760,13 @@ class SuiteSource(_StrictModel):
             today — both resolve to ``path`` — but it documents provenance and
             lets future tooling treat captured suites specially.
         path: Path to the suite JSONL, relative to the config file's directory.
+        source_model: The model this suite's agent runs on today — the
+            "before" arm of its comparison, and the model ``capture sync``
+            measures its cases against. ``None`` (the default) inherits
+            ``defaults.source_model``.
+        target_model: The model this suite is migrating to. ``None`` (the
+            default) inherits ``defaults.target_model``. Each of the two
+            inherits on its own; see :meth:`EvalShiftConfig.models_for`.
         evaluators: Evaluators this suite is scored with, replacing the
             top-level block family by family. ``None`` (the default) scores
             the suite with the top-level ``evaluators:`` exactly as before.
@@ -765,6 +779,9 @@ class SuiteSource(_StrictModel):
 
     source: Literal["captured", "jsonl"] = "captured"
     path: str = Field(min_length=1)
+    # ``min_length=1``: a blank value must fail, not read as "inherit".
+    source_model: str | None = Field(default=None, min_length=1)
+    target_model: str | None = Field(default=None, min_length=1)
     evaluators: SuiteEvaluatorsOverride | None = None
     managed: bool = True
 
@@ -773,8 +790,10 @@ class Defaults(_StrictModel):
     """Top-level defaults applied across the run.
 
     Attributes:
-        source_model: Default ``--from`` model. Overridable on the CLI.
-        target_model: Default ``--to`` model. Overridable on the CLI.
+        source_model: Default ``--from`` model. Overridable per suite
+            (``suites.<name>.source_model``) and on the CLI.
+        target_model: Default ``--to`` model. Overridable per suite
+            (``suites.<name>.target_model``) and on the CLI.
         judge_model: Default LLM-as-judge model.
         insights_model: Model that writes the run narrative rendered in
             ``report.html`` and uploaded with the bundle. Falls back to
@@ -917,6 +936,26 @@ class CapturesConfig(_StrictModel):
         return value.strip()
 
 
+@dataclass(frozen=True, slots=True)
+class SuiteModels:
+    """The model pair one suite is compared on, and where each half came from.
+
+    Attributes:
+        source: The source ("before") model, or ``None`` when neither the suite
+            nor ``defaults`` names one.
+        target: The target ("after") model, or ``None`` likewise.
+        source_key: The config path that supplied ``source`` —
+            ``suites.<name>.source_model`` or ``defaults.source_model`` — so a
+            message can name the key to edit.
+        target_key: The same, for ``target``.
+    """
+
+    source: str | None
+    target: str | None
+    source_key: str
+    target_key: str
+
+
 class EvalShiftConfig(_StrictModel):
     """Top-level configuration loaded from ``evalshift.yaml``."""
 
@@ -973,6 +1012,36 @@ class EvalShiftConfig(_StrictModel):
             update[family] = value
         return self.evaluators.model_copy(update=update)
 
+    def models_for(self, suite_name: str | None) -> SuiteModels:
+        """Resolve the model pair a given named suite is compared on.
+
+        The single resolution point for per-suite models, for the reason
+        :meth:`evaluators_for` is one: run, sync, doctor and the hosted bundle
+        must agree on which pair a suite means.
+
+        Each half resolves on its own: the suite's value when it sets one,
+        else ``defaults``. ``null`` and absent both mean "inherit" — unlike
+        ``evaluators`` there is nothing to remove.
+
+        Args:
+            suite_name: The ``suites:`` key. ``None`` (a raw ``--suite <path>``
+                run) or a name with no entry resolves to ``defaults``, so
+                nothing that predates per-suite models changes behaviour.
+
+        Returns:
+            The resolved pair, with the config path of each half.
+        """
+        suite = self.suites.get(suite_name) if suite_name is not None else None
+        source, source_key = self.defaults.source_model, DEFAULT_SOURCE_MODEL_KEY
+        target, target_key = self.defaults.target_model, DEFAULT_TARGET_MODEL_KEY
+        if suite is not None and suite.source_model is not None:
+            source, source_key = suite.source_model, f"suites.{suite_name}.source_model"
+        if suite is not None and suite.target_model is not None:
+            target, target_key = suite.target_model, f"suites.{suite_name}.target_model"
+        return SuiteModels(
+            source=source, target=target, source_key=source_key, target_key=target_key
+        )
+
     @model_validator(mode="before")
     @classmethod
     def _reject_removed_fields(cls, data: Any) -> Any:
@@ -1010,6 +1079,8 @@ class EvalShiftConfig(_StrictModel):
 
 __all__ = [
     "DEFAULT_JUDGE_MODEL",
+    "DEFAULT_SOURCE_MODEL_KEY",
+    "DEFAULT_TARGET_MODEL_KEY",
     "AgentTraceEvaluatorConfig",
     "ArgumentsRule",
     "CallCountRule",
@@ -1024,6 +1095,7 @@ __all__ = [
     "SemanticEvaluatorConfig",
     "StructuralEvaluatorConfig",
     "SuiteEvaluatorsOverride",
+    "SuiteModels",
     "SuiteSource",
     "ToolArgumentsEvaluatorConfig",
     "ToolOrderRule",

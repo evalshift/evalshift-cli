@@ -378,6 +378,9 @@ class ModelClient:
         # model's calls omit the parameter entirely — one failed call per
         # model per process. See _is_temperature_value_rejection.
         self._temperature_rejected: set[str] = set()
+        # Remember the provider's parameter name, never the per-prompt cap.
+        self._completion_token_models: set[str] = set()
+        self._responses_tool_models: set[str] = set()
         # (canonical model id, constraint key) pairs already warned about, so a
         # whole-suite replay of the same un-expressible constraint logs once
         # instead of once per example.
@@ -713,16 +716,13 @@ class ModelClient:
         Returns:
             A ``(response, latency_ms)`` tuple for the successful call.
 
-        One adaptation is layered on top of the retry policy: a provider
-        400 that rejects the VALUE of ``temperature`` (reasoning-tier
-        models accept only their default) pops the parameter and
-        redispatches immediately, without consuming a retry attempt. The
-        model id is memoized on the client so later calls omit the
-        parameter before dispatch. The adaptation fires at most once per
-        call — it requires ``temperature`` in the kwargs and removes it.
+        A provider 400 can require ``max_completion_tokens`` in place of
+        ``max_tokens``, reject non-default ``temperature``, or require the
+        Responses API for function tools. Apply each adaptation once,
+        redispatch without consuming a retry attempt, and remember the
+        change for later calls to the same model.
 
-        A second adaptation is applied before dispatch and depends only on
-        the model: when ``canonical`` is a DeepSeek thinking-by-default
+        When ``canonical`` is a DeepSeek thinking-by-default
         model and ``kwargs`` carries ``messages``, every assistant turn
         missing ``reasoning_content`` is backfilled with a placeholder. That
         covers every replayed assistant turn — tool rounds and plain chat
@@ -744,11 +744,26 @@ class ModelClient:
             kwargs.pop("temperature", None)
         attempt = 0
         while True:
+            if canonical in self._completion_token_models and "max_tokens" in kwargs:
+                kwargs.setdefault("max_completion_tokens", kwargs.pop("max_tokens"))
+            if canonical in self._responses_tool_models and kwargs.get("tools"):
+                # LiteLLM's bridge preserves reasoning and returns the usual chat shape.
+                # The prefix is for dispatch only, never for model IDs in reports.
+                kwargs["model"] = "openai/responses/" + canonical.removeprefix("openai/")
+                kwargs["store"] = False
             attempt += 1
             start = time.perf_counter()
             try:
                 response = await litellm.acompletion(**kwargs)
             except Exception as exc:
+                if "max_tokens" in kwargs and _requires_completion_tokens(exc):
+                    self._completion_token_models.add(canonical)
+                    attempt -= 1
+                    continue
+                if kwargs.get("tools") and _requires_responses_api(kwargs["model"], exc):
+                    self._responses_tool_models.add(canonical)
+                    attempt -= 1
+                    continue
                 if "temperature" in kwargs and _is_temperature_value_rejection(exc):
                     kwargs.pop("temperature")
                     if canonical not in self._temperature_rejected:
@@ -941,6 +956,24 @@ def _safe_cost(response: Any) -> float:
     except Exception as exc:
         log.debug("cost lookup failed (treating as $0): %s", exc)
         return 0.0
+
+
+def _requires_completion_tokens(exc: BaseException) -> bool:
+    """Only rename the cap when the provider explicitly requests the replacement."""
+    if type(exc).__name__ != "BadRequestError":
+        return False
+    message = str(exc).lower()
+    return "max_tokens" in message and "use 'max_completion_tokens' instead" in message
+
+
+def _requires_responses_api(model: str, exc: BaseException) -> bool:
+    """Only switch OpenAI chat requests that reject function tools with reasoning."""
+    if not model.startswith("openai/") or model.startswith("openai/responses/"):
+        return False
+    if type(exc).__name__ != "BadRequestError":
+        return False
+    message = str(exc).lower()
+    return "function tools with reasoning_effort" in message and "use /v1/responses" in message
 
 
 def _is_temperature_value_rejection(exc: BaseException) -> bool:

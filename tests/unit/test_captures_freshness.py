@@ -33,6 +33,7 @@ def _check(base: Path, **limits: Any) -> SuiteFreshness:
         "max_age": timedelta(days=14),
         "max_cases": 5,
         "source_model": "claude-sonnet-5",
+        "source_model_key": "defaults.source_model",
         **limits,
     }
     fresh = suite_freshness("alpha", base / "suites" / "alpha", now=NOW, **options)
@@ -48,6 +49,7 @@ def test_no_case_files_means_nothing_to_report(tmp_path: Path) -> None:
             max_age=timedelta(days=14),
             max_cases=5,
             source_model="claude-sonnet-5",
+            source_model_key="defaults.source_model",
             now=NOW,
         )
         is None
@@ -99,6 +101,25 @@ def test_no_case_on_the_source_model_is_its_own_finding(tmp_path: Path) -> None:
     [finding] = _check(tmp_path).findings
     assert finding.kind == "no_source_model_case"
     assert "no case recorded on claude-sonnet-5 (seen: gpt-5 ×1)" in finding.message
+
+
+def test_an_inherited_source_model_suggests_the_suite_key(tmp_path: Path) -> None:
+    _write(tmp_path, 0, days=1, model="gpt-5")
+    [finding] = _check(tmp_path).findings
+    assert finding.message == (
+        "alpha: no case recorded on claude-sonnet-5 (seen: gpt-5 ×1); "
+        "check defaults.source_model, or set suites.alpha.source_model if this suite runs "
+        "on a different model, or record new captures"
+    )
+
+
+def test_the_finding_names_the_suite_key_when_the_suite_set_its_model(tmp_path: Path) -> None:
+    _write(tmp_path, 0, days=1, model="gpt-5")
+    [finding] = _check(tmp_path, source_model_key="suites.alpha.source_model").findings
+    assert finding.message == (
+        "alpha: no case recorded on claude-sonnet-5 (seen: gpt-5 ×1); "
+        "check suites.alpha.source_model, or record new captures"
+    )
 
 
 def test_a_suite_over_its_cap_is_reported(tmp_path: Path) -> None:

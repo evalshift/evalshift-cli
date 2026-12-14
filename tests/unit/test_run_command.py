@@ -244,6 +244,129 @@ class TestRunNoninteractive:
 
 
 # ---------------------------------------------------------------------------
+# Per-suite models
+# ---------------------------------------------------------------------------
+
+
+class TestRunPerSuiteModels:
+    """A named suite's own pair reaches the orchestrator; ``--from`` / ``--to`` still win."""
+
+    _TWO = """
+        version: 1
+        prompts:
+          - id: greet
+            detection: manual
+            content: "Hi {name}"
+            variables: [name]
+        defaults:
+          source_model: gemini-2.5-flash
+          target_model: gemini-2.5-pro
+        suites:
+          support:
+            source: jsonl
+            path: support.jsonl
+          router:
+            source: jsonl
+            path: router.jsonl
+            source_model: gpt-5.4-mini
+            target_model: gpt-5.6-luna
+    """
+
+    def _invoke(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: str, *args: str
+    ) -> tuple[dict[str, Any], str]:
+        (tmp_path / "evalshift.yaml").write_text(config, encoding="utf-8")
+        row = '{"id": "ex1", "inputs": {"name": "Ada"}, "tools": []}\n'
+        for name in ("support", "router"):
+            (tmp_path / f"{name}.jsonl").write_text(row, encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        _set_api_keys(monkeypatch)
+        monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+        captured: dict[str, Any] = {}
+
+        async def fake_orchestrator(**kwargs: Any) -> Any:
+            captured.update(kwargs)
+            raise RuntimeError("stop here — we only care about kwargs")
+
+        monkeypatch.setattr("evalshift_cli.cli.commands.run.run_orchestrator", fake_orchestrator)
+        result = runner.invoke(app, ["run", "--yes", *args])
+        return captured, " ".join(result.stdout.split())
+
+    def test_a_suite_with_its_own_pair_runs_on_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        kwargs, _ = self._invoke(monkeypatch, tmp_path, self._TWO, "--suite-name", "router")
+        assert (kwargs["source_model"], kwargs["target_model"]) == ("gpt-5.4-mini", "gpt-5.6-luna")
+
+    def test_a_suite_without_a_pair_runs_on_the_defaults(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        kwargs, _ = self._invoke(monkeypatch, tmp_path, self._TWO, "--suite-name", "support")
+        assert (kwargs["source_model"], kwargs["target_model"]) == (
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+        )
+
+    def test_from_and_to_beat_the_suite_pair(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        kwargs, _ = self._invoke(
+            monkeypatch,
+            tmp_path,
+            self._TWO,
+            "--suite-name",
+            "router",
+            "--from",
+            "gemini-2.5-pro",
+            "--to",
+            "gemini-2.5-flash",
+        )
+        assert (kwargs["source_model"], kwargs["target_model"]) == (
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+        )
+
+    def test_a_bare_run_uses_the_only_suites_name_and_models(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        one = self._TWO.replace(
+            "          support:\n            source: jsonl\n            path: support.jsonl\n", ""
+        ).replace("          target_model: gemini-2.5-pro\n", "")
+        kwargs, _ = self._invoke(monkeypatch, tmp_path, one)  # no --suite-name
+        assert kwargs["suite_name"] == "router"
+        assert (kwargs["source_model"], kwargs["target_model"]) == ("gpt-5.4-mini", "gpt-5.6-luna")
+
+    def test_an_explicit_path_uses_defaults(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        kwargs, _ = self._invoke(monkeypatch, tmp_path, self._TWO, "--suite", "router.jsonl")
+        assert kwargs["suite_name"] is None
+        assert (kwargs["source_model"], kwargs["target_model"]) == (
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+        )
+
+    def test_a_named_suite_with_no_model_anywhere_names_the_suite_keys(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        no_target = self._TWO.replace("          target_model: gemini-2.5-pro\n", "")
+        kwargs, flat = self._invoke(monkeypatch, tmp_path, no_target, "--suite-name", "support")
+        assert kwargs == {}
+        assert "missing model selection" in flat
+        assert "under suites.support or defaults" in flat
+
+    def test_an_unknown_suite_name_is_not_offered_as_a_place_to_set_models(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A typo'd ``--suite-name`` must not be told to write keys under that typo."""
+        no_target = self._TWO.replace("          target_model: gemini-2.5-pro\n", "")
+        kwargs, flat = self._invoke(monkeypatch, tmp_path, no_target, "--suite-name", "tpyo")
+        assert kwargs == {}
+        assert "suites.tpyo" not in flat
+        assert "unknown --suite-name" in flat
+
+
+# ---------------------------------------------------------------------------
 # API key precheck
 # ---------------------------------------------------------------------------
 

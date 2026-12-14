@@ -67,6 +67,7 @@ from evalshift_cli.parsers.base import PromptParseError, PromptTemplate
 from evalshift_cli.parsers.manual import ManualParser
 from evalshift_cli.parsers.python_string import PythonStringParser
 from evalshift_cli.runner.checkpoint import (
+    CheckpointError,
     append_call,
     completed_call_keys,
     compute_config_hash,
@@ -212,7 +213,7 @@ async def run_orchestrator(
         runs_base: Override for ``.evalshift/runs/``. Tests pass a
             tmp path; production leaves it default.
         resume: If True, look for the latest in-progress run and pick
-            up where it left off. The config + suite must match.
+            up where it left off. Config, suite path, suite name and canonical models must match.
         yes: Skip the cost-confirmation prompt regardless of estimate.
         run_slug: Suite slug baked into the run id.
         suite_name: The ``suites:`` key the run was launched with, recorded in
@@ -565,6 +566,7 @@ def _setup_run(
     tools_by_example: Mapping[str, Sequence[ToolSpec]] | None = None,
 ) -> tuple[Path, RunState, set[tuple[str, str, str, int]]]:
     """Create a fresh run directory or resume the latest in-progress one."""
+    models = RunModels(source=canonical_source, target=canonical_target)
     if resume:
         existing = find_latest_in_progress(runs_base)
         if existing is None:
@@ -572,6 +574,13 @@ def _setup_run(
                 "no in-progress run to resume; run without --resume to start fresh",
             )
         state = validate_resume(existing, expected_hash=config_hash)
+        # Two suites can share a file, and CLI model overrides are outside the config hash.
+        if state.suite_name != suite_name or state.models != models:
+            raise CheckpointError(
+                f"resume aborted: run {state.run_id} requires suite {state.suite_name!r} "
+                f"and models {state.models.source} -> {state.models.target}. "
+                "Repeat the original selection or start a new run without --resume."
+            )
         return existing, state, completed_call_keys(existing)
 
     run_id = generate_run_id(suite_slug=run_slug)
@@ -582,7 +591,7 @@ def _setup_run(
         run_id=run_id,
         config_hash=config_hash,
         started_at=datetime.now(UTC),
-        models=RunModels(source=canonical_source, target=canonical_target),
+        models=models,
         prompt_ids=[t.id for t in templates],
         suite_path=str(suite_path),
         suite_name=suite_name,

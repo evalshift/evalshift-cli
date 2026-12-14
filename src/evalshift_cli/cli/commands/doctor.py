@@ -54,9 +54,9 @@ from evalshift_cli.evaluators.base import EvalRecord
 from evalshift_cli.evaluators.failures import BROKEN_HARNESS_CAUSES
 from evalshift_cli.evaluators.keys import EvaluatorKeyGap, evaluator_key_gaps, gap_detail
 from evalshift_cli.models.family import (
-    configured_judge_models,
+    compared_judge_models,
+    configured_judge_overlaps,
     describe_overlap,
-    judge_family_overlaps,
 )
 from evalshift_cli.models.registry import PROVIDER_ENV_VARS
 from evalshift_cli.suite.models import SuiteExample
@@ -333,12 +333,15 @@ def _suite_freshness_checks(cwd: Path) -> list[CheckResult]:
         entry = cfg.suites.get(name)
         if entry is None or entry.source != "captured":
             continue
+        # Each suite against its own source model (its key, else the default one).
+        models = cfg.models_for(name)
         fresh = suite_freshness(
             name,
             path.parent,
             max_age=captures.max_age,
             max_cases=captures.max_cases,
-            source_model=cfg.defaults.source_model,
+            source_model=models.source,
+            source_model_key=models.source_key,
             now=now,
         )
         if fresh is None:
@@ -474,10 +477,13 @@ def _judge_family_checks(cwd: Path) -> list[CheckResult]:
     setup — ``init`` deliberately scaffolds one so a first run needs a
     single API key.
 
+    Each suite's judges are checked against that suite's own pair
+    (``suites.<name>.source_model`` / ``target_model``, else ``defaults``); an
+    overlap that holds only for a suite's own pair names the suite.
+
     Silent when there is no loadable config, no ``llm_judge`` evaluator, or
-    no ``defaults.source_model`` / ``target_model`` to compare against
-    (``doctor`` takes no ``--from`` / ``--to``, and guessing the arms would
-    make the row noise).
+    no complete configured pair to compare against (``doctor`` takes no
+    ``--from`` / ``--to``, and guessing the arms would make the row noise).
     """
     cfg_path = cwd / CONFIG_FILENAME
     if not cfg_path.exists():
@@ -486,14 +492,11 @@ def _judge_family_checks(cwd: Path) -> list[CheckResult]:
         cfg = load_config(cfg_path)
     except ConfigError:
         return []
-    judges = configured_judge_models(cfg)
-    source = cfg.defaults.source_model
-    target = cfg.defaults.target_model
-    if not judges or source is None or target is None:
+    overlaps = configured_judge_overlaps(cfg)
+    if overlaps is None:
         return []
-    overlaps = judge_family_overlaps(judge_models=judges, source_model=source, target_model=target)
     if not overlaps:
-        n = len(judges)
+        n = len(compared_judge_models(cfg))
         return [
             CheckResult(
                 name=JUDGE_FAMILY_CHECK,

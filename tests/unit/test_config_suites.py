@@ -295,3 +295,82 @@ class TestCheckedInCaptureFirstExample:
             built = build_example_from_capture(record.envelope, PromoteOptions(), base=base)
             assert built.blocked is None, built.blocked
             assert built.example == committed[record.envelope.capture_id]
+
+
+# ---------------------------------------------------------------------------
+# Per-suite models — ``suites.<name>.source_model`` / ``target_model``
+# ---------------------------------------------------------------------------
+
+
+def _two_agents() -> EvalShiftConfig:
+    return EvalShiftConfig.model_validate(
+        _base_config(
+            defaults={"source_model": "claude-sonnet-5", "target_model": "claude-sonnet-5-5"},
+            suites={
+                "support": {"path": "support.jsonl"},
+                "router": {
+                    "path": "router.jsonl",
+                    "source_model": "gpt-5.4-mini",
+                    "target_model": "gpt-5.6-luna",
+                },
+                "triage": {"path": "triage.jsonl", "source_model": "gpt-5.4-mini"},
+            },
+        ),
+    )
+
+
+def test_a_suite_without_models_inherits_the_defaults_pair() -> None:
+    models = _two_agents().models_for("support")
+    assert (models.source, models.target) == ("claude-sonnet-5", "claude-sonnet-5-5")
+    assert models.source_key == "defaults.source_model"
+    assert models.target_key == "defaults.target_model"
+
+
+def test_a_suite_with_its_own_pair_uses_it() -> None:
+    models = _two_agents().models_for("router")
+    assert (models.source, models.target) == ("gpt-5.4-mini", "gpt-5.6-luna")
+    assert models.source_key == "suites.router.source_model"
+    assert models.target_key == "suites.router.target_model"
+
+
+def test_each_model_inherits_on_its_own() -> None:
+    models = _two_agents().models_for("triage")
+    assert (models.source, models.target) == ("gpt-5.4-mini", "claude-sonnet-5-5")
+    assert models.source_key == "suites.triage.source_model"
+    assert models.target_key == "defaults.target_model"
+
+
+@pytest.mark.parametrize("name", [None, "not-wired"])
+def test_no_suite_or_an_unknown_one_resolves_to_defaults(name: str | None) -> None:
+    models = _two_agents().models_for(name)
+    assert (models.source, models.target) == ("claude-sonnet-5", "claude-sonnet-5-5")
+    assert models.source_key == "defaults.source_model"
+
+
+def test_nothing_configured_resolves_to_none() -> None:
+    models = EvalShiftConfig.model_validate(_base_config()).models_for(None)
+    assert (models.source, models.target) == (None, None)
+
+
+def test_a_null_suite_model_means_inherit() -> None:
+    cfg = EvalShiftConfig.model_validate(
+        _base_config(
+            defaults={"source_model": "claude-sonnet-5"},
+            suites={"x": {"path": "p.jsonl", "source_model": None}},
+        ),
+    )
+    assert cfg.models_for("x").source == "claude-sonnet-5"
+
+
+def test_a_blank_suite_model_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        EvalShiftConfig.model_validate(
+            _base_config(suites={"x": {"path": "p.jsonl", "source_model": ""}}),
+        )
+
+
+def test_a_misspelt_suite_model_key_still_fails_loudly() -> None:
+    with pytest.raises(ValidationError):
+        EvalShiftConfig.model_validate(
+            _base_config(suites={"x": {"path": "p.jsonl", "sorce_model": "gpt-5.4-mini"}}),
+        )

@@ -22,7 +22,7 @@ import shlex
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
@@ -101,7 +101,7 @@ from evalshift_cli.cli.commands._suites import (
 )
 from evalshift_cli.cli.commands.doctor import CONFIG_FILENAME
 from evalshift_cli.config.loader import ConfigError, load_config
-from evalshift_cli.config.models import SuiteEvaluatorsOverride
+from evalshift_cli.config.models import DEFAULT_SOURCE_MODEL_KEY, SuiteEvaluatorsOverride
 from evalshift_cli.models.matching import describe_models, model_filter_applies
 from evalshift_cli.suite.loader import SuiteError, load_jsonl
 from evalshift_cli.traces.diff import diff_traces
@@ -341,16 +341,27 @@ def _suite_rules(
     recorded_models: list[str],
     console: Console,
 ) -> StalenessRules:
-    """One suite's staleness rules, with the model guardrail applied (spec §3)."""
-    source = limits.source_model
+    """One suite's staleness rules, with the model guardrail applied (spec §3).
+
+    The suite is measured against its own ``suites.<name>.source_model`` when it
+    sets one, else ``defaults.source_model``; the guardrail warning names
+    whichever key supplied the model, and for an inherited one says how a suite
+    that runs on another model gets its own.
+    """
+    source, source_key = limits.source_model_for(suite)
     if source and not model_filter_applies(recorded_models, source):
         known = [m for m in recorded_models if m]
         if known:
+            advice = f"check {source_key}"
+            if source_key == DEFAULT_SOURCE_MODEL_KEY:
+                advice += (
+                    f", or set suites.{suite}.source_model if this suite runs on a different model"
+                )
             console.print(
                 f"[yellow]⚠[/yellow] {escape(suite)}: none of {len(known)} case(s) and "
                 f"capture(s) were recorded on {escape(source)} "
                 f"(seen: {escape(describe_models(known))}); not filtering by model — "
-                "check defaults.source_model",
+                f"{escape(advice)}",
                 soft_wrap=True,
             )
         source = None
@@ -591,15 +602,20 @@ the whole bucket."""
 
 @dataclass(frozen=True, slots=True)
 class _SyncLimits:
-    """``captures.max_age`` / ``captures.max_cases`` and ``defaults.source_model``, for sync.
+    """``captures.max_age`` / ``captures.max_cases`` and the configured source models, for sync.
 
     ``active`` is the opt-in switch (spec §1): with neither limit set, sync behaves exactly as
-    it did before the limits existed, whatever ``defaults.source_model`` says.
+    it did before the limits existed, whatever ``defaults.source_model`` or a suite's own
+    ``source_model`` says.
     """
 
     max_age: timedelta | None = None
     max_cases: int | None = None
+    #: ``defaults.source_model``: what a suite with no ``suites:`` entry yet is measured against.
     source_model: str | None = None
+    #: Each wired suite's source model and the config key that supplied it, as
+    #: ``EvalShiftConfig.models_for`` resolved them (the one resolution point).
+    suite_sources: Mapping[str, tuple[str | None, str]] = field(default_factory=dict)
     #: ``captures.rounds``: not a limit, read here because sync reads its config here.
     rounds: Literal["first", "all"] = "first"
     #: ``captures.allow_unbacked_claims``: not a limit either, read here for the same reason.
@@ -608,6 +624,10 @@ class _SyncLimits:
     @property
     def active(self) -> bool:
         return self.max_age is not None or self.max_cases is not None
+
+    def source_model_for(self, suite: str) -> tuple[str | None, str]:
+        """The model ``suite``'s cases are measured against, and the config key it came from."""
+        return self.suite_sources.get(suite, (self.source_model, DEFAULT_SOURCE_MODEL_KEY))
 
     @property
     def fetch_budget(self) -> int | None:
@@ -640,7 +660,11 @@ def _sync_limits(config_path: Path, *, console: Console, warn: bool) -> _SyncLim
         return _SyncLimits(
             max_age=cfg.captures.max_age,
             max_cases=cfg.captures.max_cases,
-            source_model=cfg.defaults.source_model,
+            source_model=cfg.models_for(None).source,
+            suite_sources={
+                name: (models.source, models.source_key)
+                for name, models in ((name, cfg.models_for(name)) for name in cfg.suites)
+            },
             rounds=cfg.captures.rounds,
             allow_unbacked_claims=cfg.captures.allow_unbacked_claims,
         )
@@ -1345,6 +1369,11 @@ def _build_suite_entries(
     never delete or rewrite another's entry -- the partition guarantee that
     makes per-suite evaluator blocks safe to regenerate one at a time.
 
+    A regenerated entry is derived from the suite's captures, with two
+    hand-written exceptions copied over from the entry it replaces: its model
+    pair (:func:`_keep_models`) and its trace rules
+    (:func:`_keep_trace_invariants`).
+
     Args:
         suite_paths: Suite name -> its rebuilt ``golden.jsonl``.
         evaluators: Suite name -> the evaluator block derived from its rows.
@@ -1364,8 +1393,11 @@ def _build_suite_entries(
     for name in sorted(suite_paths):
         rel = Path(os.path.relpath(suite_paths[name].resolve(), config_dir)).as_posix()
         prior = existing.get(name)
-        fresh = _keep_trace_invariants(
-            suite_entry_payload(path=rel, evaluators=evaluators.get(name)),
+        fresh = _keep_models(
+            _keep_trace_invariants(
+                suite_entry_payload(path=rel, evaluators=evaluators.get(name)),
+                prior,
+            ),
             prior,
         )
         if isinstance(prior, Mapping) and prior.get("managed") is False:
@@ -1373,6 +1405,40 @@ def _build_suite_entries(
             continue
         entries[name] = fresh
     return entries, frozen
+
+
+#: The hand-written keys of a suite entry that name its model pair.
+_SUITE_MODEL_KEYS: Final = ("source_model", "target_model")
+
+
+def _keep_models(fresh: dict[str, Any], prior: object) -> dict[str, Any]:
+    """Carry a managed entry's hand-written model pair through a sync.
+
+    No capture can say what a suite is migrating *to*, and the model it runs on
+    today is what its cases are measured against -- deriving that from the
+    captures themselves would be circular. So a person writes
+    ``source_model`` / ``target_model`` and sync keeps them.
+
+    Args:
+        fresh: The entry this sync regenerated from the suite's rows.
+        prior: The entry the managed region held before (any shape -- it is
+            raw YAML, carried forward unvalidated like every other entry).
+
+    Returns:
+        ``fresh`` with whichever of the two keys ``prior`` gave a value copied
+        in as written, placed right after ``source`` / ``path``; ``fresh``
+        unchanged when ``prior`` gave neither. A key ``prior`` wrote as
+        ``null`` is not carried: ``null`` means "inherit", which is what
+        leaving the key out says too.
+    """
+    if not isinstance(prior, Mapping):
+        return fresh
+    kept = {key: prior[key] for key in _SUITE_MODEL_KEYS if prior.get(key) is not None}
+    if not kept:
+        return fresh
+    lead: dict[str, Any] = {key: fresh[key] for key in ("source", "path") if key in fresh}
+    rest = {key: value for key, value in fresh.items() if key not in lead}
+    return {**lead, **kept, **rest}
 
 
 def _keep_trace_invariants(fresh: dict[str, Any], prior: object) -> dict[str, Any]:
@@ -1511,8 +1577,9 @@ def capture_sync(
 
     Without limits, every capture is promoted. With captures.max_cases set,
     each suite keeps at most that many cases, swapping stale ones (older than
-    captures.max_age, or recorded on another model than defaults.source_model)
-    for fresh captures; reviewed cases are never retired. captures.max_age
+    captures.max_age, or recorded on another model than the suite's source
+    model: its own source_model, else defaults.source_model) for fresh
+    captures; reviewed cases are never retired. captures.max_age
     keeps older captures out of a suite. The fetch from captures.store takes
     only captures within captures.max_age and, with captures.max_cases set,
     at most 3x max_cases per suite, a conversation at a time, newest first.

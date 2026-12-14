@@ -100,7 +100,7 @@ Each stage writes one artifact under `.evalshift/runs/<run-id>/` and the next
 stage reads it; stages are independently re-runnable.
 
 - `evalshift compare` drives doctor -> run -> evaluate -> analyze -> report end
-  to end, comparing two models on ONE suite. (`all` is the former name, still
+  to end, comparing two models per selected suite. (`all` is the former name, still
   accepted; it never meant "every suite".)
 
 ## Recipes
@@ -116,7 +116,9 @@ evalshift push <run-id>    # optional: upload the run to hosted EvalShift
 Bare `evalshift compare` auto-selects the suite when `evalshift.yaml` wires
 exactly one (the common case after `capture sync`). It never runs every suite:
 with several wired it prints a ready-to-run command per suite, and you add
-`--suite-name <name>`. To cover them all, loop over the names.
+`--suite-name <name>`. To try different models without editing YAML, repeat
+`--pair SUITE=SOURCE,TARGET` on `run` or `compare`, once per selected suite.
+Each gets a separate run. Resume one pair at a time with the original models.
 
 `capture sync` **is** the backfill — do not do it by hand. It renders each
 capture's model input, attaches `expected_tools` / `expected_no_tools` from the
@@ -129,7 +131,7 @@ to `evalshift compare` — you do **not** need to write case inputs, edit the
 ## Rules for agents
 
 - **Prefer `evalshift compare`.** It runs doctor -> run -> evaluate -> analyze ->
-  report in one go, for one suite. Only drop to individual stages (`run`,
+  report in one go for each selected suite. Only drop to individual stages (`run`,
   `evaluate`, ...) when re-running a single stage after a fix — never
   reimplement the pipeline by hand.
 - **Never create, edit, or backfill anything under `.evalshift/`** (captures,
@@ -138,6 +140,9 @@ to `evalshift compare` — you do **not** need to write case inputs, edit the
   edits. If a case input looks empty, that is expected: `capture sync` fills it.
 - **Let commands own `evalshift.yaml`'s `suites:` block** — `capture sync`
   writes it. Editing evaluators / policy / prompts by hand is fine and expected.
+  The exception inside that block: a suite whose agent runs on a different model
+  than `defaults` gets `source_model:` / `target_model:` on its own entry, written
+  by hand — `capture sync` keeps both.
 - Run `evalshift <command> --help` before guessing flags.
 
 ## Commands
@@ -150,7 +155,7 @@ to `evalshift compare` — you do **not** need to write case inputs, edit the
 | `evalshift evaluate` | Score `raw.jsonl` -> `scores.jsonl`. |
 | `evalshift analyze` | Paired stats per (prompt, evaluator, slice) -> `analysis.json`. |
 | `evalshift report` | Render the single-file HTML report. |
-| `evalshift compare` | Run doctor -> run -> evaluate -> analyze -> report end to end on one suite (formerly `all`). |
+| `evalshift compare` | Run doctor -> run -> evaluate -> analyze -> report end to end per selected suite (formerly `all`). |
 | `evalshift inspect` | Inspect a run / artifact. |
 | `evalshift capture ...` | `list` / `fetch` / `promote` / `clean` / `diff` / `sync` captures into suites. |
 | `evalshift diff case` | Diff a single case between runs. |

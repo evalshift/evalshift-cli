@@ -126,11 +126,12 @@ one wholesale; families it does not mention are inherited. See
 Hand edits inside the markers are regenerated away on the next sync. To keep
 them — a `severity_floor: high` on `routing`, a per-field strategy — set
 `managed: false` on that suite's entry; sync then prints what it would have
-written instead of writing it. The one exception is a hand-written
-`evaluators.trace_invariants` block: no capture can derive a team's rules, so
-sync carries it into the regenerated entry verbatim, even though the marker
-comment says hand edits are overwritten. See
-[Configuration → `managed`](configuration.md#managed).
+written instead of writing it. There are two exceptions, both things no
+capture can derive: a hand-written `evaluators.trace_invariants` block (a
+team's rules) and the suite's own `source_model` / `target_model`
+([per-suite models](configuration.md#per-suite-models)). Sync carries them
+into the regenerated entry, even though the marker comment says hand edits
+are overwritten. See [Configuration → `managed`](configuration.md#managed).
 
 > **Note:** `structural.length` is intentionally **not** in the
 > scaffolded config. Agent runs frequently produce empty `final_text`

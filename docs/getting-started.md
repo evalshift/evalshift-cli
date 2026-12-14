@@ -149,7 +149,8 @@ evalshift capture sync
 
 `capture sync` promotes a capped sample of recent captures — at most
 `captures.max_cases` per suite, recorded within `captures.max_age` on
-`defaults.source_model` — into `.evalshift/suites/<suite>/golden.jsonl`
+the suite's source model (`defaults.source_model`, unless the suite sets
+its own) — into `.evalshift/suites/<suite>/golden.jsonl`
 and injects the matching `suites:` block into `evalshift.yaml`. Later syncs
 replace stale cases as fresh captures arrive; see
 [Bounded suites](configuration.md#bounded-suites). See
@@ -187,23 +188,46 @@ evalshift report <run-id> --open
 ```
 
 `evalshift compare` accepts every flag the underlying commands do
-(`--from/--to`, `--config`, `--suite`, `--suite-name`, `--yes`, `--resume`,
+(`--from/--to`, `--config`, `--suite`, `--suite-name`, `--pair`, `--yes`, `--resume`,
 `--gate`, `--policy-gate`, `--open`, `--push`).
 
 When run in a terminal, `report` and `compare` finish with a one-line request
 to star [the repo on GitHub](https://github.com/evalshift/evalshift-cli). It is
 skipped whenever output is piped or captured, so CI logs stay clean.
 
-One invocation compares two models on **one** suite. It picks the suite for
-you when `evalshift.yaml` wires exactly one; with several, name it with
-`--suite-name` (the error lists a ready-to-run command per suite). To cover
-every suite, loop:
+When `evalshift.yaml` names exactly one suite, a bare `compare` uses that
+suite's models and evaluators. With several suites, use `--suite-name` to
+choose one. To try different models on several named suites without changing
+the file, repeat `--pair`. Each suite gets its own report.
+
+```bash
+evalshift compare \
+  --pair support_agent=gemini-2.5-flash,gemini-2.5-pro \
+  --pair billing_agent=gpt-4o-mini,gpt-4o
+```
+
+To run several suites with the models already configured for each, loop:
 
 ```bash
 for s in support_agent billing_agent; do
   evalshift compare --suite-name "$s" --yes --push
 done
 ```
+
+Every suite runs the `defaults` pair unless it names its own. When two
+agents run on different models, give each suite its pair in `evalshift.yaml`
+and the same loop compares each on its own models:
+
+```yaml
+suites:
+  billing_agent:
+    source: captured
+    path: .evalshift/suites/billing_agent/golden.jsonl
+    source_model: gpt-5.4-mini     # what this agent runs on today
+    target_model: gpt-5.6-luna     # what it is migrating to
+```
+
+See [Per-suite models](configuration.md#per-suite-models).
 
 ## 8. Optional: import agent traces
 

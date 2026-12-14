@@ -17,6 +17,7 @@ from evalshift_cli.cli.commands._suites import (
     derive_suite_evaluators,
     derive_suite_slug,
     format_invocation,
+    missing_models_message,
     parse_suites_region,
     render_suites_region,
     render_suites_yaml,
@@ -95,7 +96,7 @@ class TestSelectedSuiteName:
 
     def test_explicit_suite_path_names_no_suite(self) -> None:
         cfg = _config(suites={"only": {"path": "a.jsonl"}})
-        assert self._name(cfg, suite_path=Path("a.jsonl"), suite_name="only") is None
+        assert self._name(cfg, suite_path=Path("a.jsonl")) is None
 
     def test_suite_name_is_returned_as_given(self) -> None:
         cfg = _config(suites={"a": {"path": "a.jsonl"}, "b": {"path": "b.jsonl"}})
@@ -412,3 +413,33 @@ class TestUnknownSuiteNameErrorMessage:
         exc = UnknownSuiteNameError(name="x", known=[], invocation="evalshift compare")
         text = exc.format_plain()
         assert "evalshift.yaml" in text
+
+
+# --- missing_models_message -----------------------------------------------
+
+
+def _rendered(markup: str) -> str:
+    buf = io.StringIO()
+    Console(file=buf, width=400, color_system=None).print(markup)
+    return buf.getvalue().strip()
+
+
+def test_missing_models_without_a_suite_names_only_defaults() -> None:
+    assert _rendered(missing_models_message(None)) == (
+        "✗ missing model selection: pass --from / --to or set defaults.source_model / "
+        "defaults.target_model in evalshift.yaml."
+    )
+
+
+def test_missing_models_for_a_suite_names_its_keys_too() -> None:
+    assert _rendered(missing_models_message("router")) == (
+        "✗ missing model selection: pass --from / --to, or set source_model / target_model "
+        "under suites.router or defaults in evalshift.yaml."
+    )
+
+
+def test_missing_models_prints_a_suite_name_literally() -> None:
+    """A name that looks like Rich markup must not be swallowed or restyle the line."""
+    assert "under suites.we[bold]ird or defaults" in _rendered(
+        missing_models_message("we[bold]ird")
+    )

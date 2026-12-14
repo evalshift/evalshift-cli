@@ -412,14 +412,14 @@ A list of prompt definitions. Each entry has:
 
 | Field           | Type   | Default                       | Description |
 | --------------- | ------ | ----------------------------- | ----------- |
-| `source_model`  | string | (none)                        | Default `--from` model id (or alias). |
-| `target_model`  | string | (none)                        | Default `--to` model id (or alias). |
+| `source_model`  | string | (none)                        | Default `--from` model id (or alias). A suite can set its own — see [Per-suite models](#per-suite-models). |
+| `target_model`  | string | (none)                        | Default `--to` model id (or alias). A suite can set its own — see [Per-suite models](#per-suite-models). |
 | `judge_model`   | string | `gemini-3.1-flash-lite-preview` | Default LLM-as-judge model. |
 | `insights_model`| string | (none)                        | Model that writes the run-insights narrative rendered in `report.html` and uploaded with the bundle. Falls back to `judge_model` when unset — writing analytical prose is a harder task than a pairwise A/B verdict, so it is worth tuning separately. See [Run insights](#run-insights). |
 | `concurrency`   | int    | 10 (1 ≤ x ≤ 64)               | Max in-flight LLM calls during `evalshift run` **and** `evalshift evaluate` (the embedding and judge calls made while scoring). |
 | `cache`         | bool   | `true`                        | Read/write the project's SQLite cache at `.evalshift/cache.db` (in the folder the command runs in). `run`/`compare --no-cache` bypass reads for one run while still writing. Covers run-stage completions — for examples that offer tools, one entry per replayed round — plus `semantic` embeddings and `llm_judge` verdicts. See [Response cache](https://github.com/evalshift/evalshift-cli/blob/main/DOCS.md#response-cache) for the key. |
 | `max_cost_usd`  | float  | 50.0                          | Soft ceiling reserved for future enforcement. The pre-flight cost prompt currently triggers above $10 (skip with `--yes`). |
-| `max_tokens`    | int    | 4096 (`> 0`)                  | Completion length cap sent to every model call. Raise it if outputs are being truncated (the provider returns `finish_reason == "length"`); a `prompts[].max_tokens` entry overrides it per prompt. Truncated calls are detected, surfaced in the report, and **excluded from the regression statistics** so a cut-off output can't manufacture a false regression. |
+| `max_tokens`    | int    | 4096 (`> 0`)                  | Completion length cap sent to every model call. A `prompts[].max_tokens` entry overrides it per prompt. When the provider explicitly requires `max_completion_tokens`, EvalShift retries with the same cap under that name for that model. Raise the cap if outputs are being truncated (`finish_reason == "length"`). Truncated calls are surfaced in the report and **excluded from the regression statistics** so a cut-off output can't manufacture a false regression. |
 | `samples_per_example` | int | 1 (1 ≤ x ≤ 20)           | How many times each `(prompt, example)` is sent to **each** model. Above 1, every sample is its own live call (the cache keys on the sample index), sample *i* of the source is scored against sample *i* of the target, and the example's row in `scores.jsonl` becomes the **mean over samples** with the per-sample scores and the within-example `delta_variance` under `metadata.samples`. The paired tests still run over examples, not samples, so this reduces noise without inflating `n`. Cost and the call count multiply by it; only worth turning on for a model that samples non-deterministically (see the report banner). See [Methodology](methodology.md#limitations-to-be-aware-of). |
 
 ### Run insights
@@ -843,7 +843,11 @@ A list of pairwise judges. Each entry has:
 `defaults.target_model`, `evalshift doctor` prints a warn-level `judge family`
 row and `evalshift validate` a matching `⚠` line — never a failure, because
 `init` deliberately scaffolds a same-provider judge so a first run needs one
-API key. The report repeats the note above the verdict whenever a judge that
+API key. A suite with [its own pair](#per-suite-models) is checked against that
+pair, with the judges that suite is scored with; an overlap with a suite's own
+model is prefixed `suite <name>: ` (`suites <a>, <b>: ` when several suites
+share it), and one with a model that comes from `defaults` is printed once,
+unprefixed. The report repeats the note above the verdict whenever a judge that
 actually contributed `llm_judge` rows shares a family with an arm, and
 `report.json` carries it as `judge_family_overlap`. "Family" is the provider
 the model id resolves to (`anthropic`, `deepseek`, `google`, `openai`); ids the registry
@@ -962,13 +966,15 @@ suites:
 | `source`     | string | optional | `captured` (built by `capture promote`) or `jsonl` (hand-authored). Advisory provenance; both resolve to `path`. Default `captured`. |
 | `path`       | string | yes      | Path to the suite JSONL, **relative to the config file's directory**. |
 | `evaluators` | block  | optional | Evaluators this suite is scored with, replacing the top-level `evaluators:` family by family. Omitted (the default) scores the suite with the top-level block unchanged. |
+| `source_model` | string | optional | The model this suite's agent runs on today. Omitted (the default) inherits `defaults.source_model`. See [Per-suite models](#per-suite-models). |
+| `target_model` | string | optional | The model this suite is migrating to. Omitted (the default) inherits `defaults.target_model`. |
 | `managed`    | bool   | optional | Whether `capture sync` owns this entry. Default `true`. |
 
-Resolution precedence for `run` and `compare`: an explicit `--suite <path>`
-wins, then `--suite-name <name>` (looked up here). With neither flag, a config
-that wires exactly one suite uses it; one that wires two or more is an error
-that lists a ready-to-run command per suite; `./golden.jsonl` is the fallback
-only when `suites:` is empty.
+For `run` and `compare`, select one suite with `--suite <path>` or
+`--suite-name <name>`, or give a [model pair](#per-suite-models) for each
+suite you want to run. Without a selector, the CLI uses the only configured
+suite, asks you to choose if there are several, or falls back to
+`./golden.jsonl` when `suites:` is empty.
 
 ### Per-suite `evaluators`
 
@@ -1011,20 +1017,98 @@ So in the example above `main_chat` is scored with its own two tool evaluators
 plus whatever `semantic` / `llm_judge` / `structural` the top level declares,
 and `briefing` is scored with the top level alone. The same resolution feeds
 `evaluate`, the HTML report and the hosted bundle, so what was scored is what is
-reported. A run launched with a raw `--suite <path>` (no `--suite-name`), or with
-a name that has no `suites:` entry, resolves to the top-level block.
+reported. A raw `--suite <path>` uses the top-level block. A named or
+automatically selected suite uses its own overrides.
+
+### Per-suite models
+
+To test several migrations without changing `evalshift.yaml`, pass one
+`--pair SUITE=SOURCE,TARGET` per existing suite name. This works with both
+`run` and `compare`.
+
+```bash
+evalshift compare \
+  --pair router=gpt-4o-mini,gpt-4o \
+  --pair support=gemini-2.5-flash,gemini-2.5-pro
+```
+
+The CLI checks the suite names, JSONL files and required provider keys before
+starting the first run. It runs suites in order, applying each suite's
+evaluators and cost confirmation separately. Each gets its own run ID.
+`compare` also produces a report for each and applies `--open` and `--push`
+to each if requested. A failed gate lets later suites run and makes the command
+exit 1 at the end. A pipeline error stops the batch.
+
+Use each suite name once. Use `--pair` on its own, without `--suite`,
+`--suite-name`, `--from` or `--to`. To resume an interrupted batch, pass
+`--resume` with just the interrupted suite's pair. The suite name, source and
+target must match the saved run. Start the remaining suites separately.
+
+For regular comparisons, save a pair under the suite's name. Omitted models
+come from [`defaults`](#defaults).
+
+For suites with function tools, keep the same OpenAI model ID even if the
+model requires the Responses API for reasoning. When Chat Completions reports
+that requirement, EvalShift retries the tool call through the Responses API
+with reasoning enabled.
+
+```yaml
+defaults:
+  source_model: claude-sonnet-5
+  target_model: claude-sonnet-5-5
+
+suites:
+  support:                         # inherits the defaults pair
+    source: captured
+    path: .evalshift/suites/support/golden.jsonl
+  router:
+    source: captured
+    path: .evalshift/suites/router/golden.jsonl
+    source_model: gpt-5.4-mini     # what this agent runs on in production
+    target_model: gpt-5.6-luna     # what it is migrating to
+```
+
+- **Each key inherits on its own.** A suite that sets only `target_model` runs
+  `defaults.source_model` against it; one that sets only `source_model` is
+  compared with `defaults.target_model`. Absent and `null` both mean "inherit".
+  An empty string is an error.
+- **Precedence for a run:** `--from` / `--to`, then the suite's key, then
+  `defaults`.
+- **Automatic selection** uses the same models and [evaluators](#per-suite-evaluators)
+  as `--suite-name`. A raw `--suite <path>` uses the project defaults.
+- **Every suite is compared with some target.** There is no way to mark a suite
+  as not migrating: one that sets only `source_model` is still run against
+  `defaults.target_model`. Leave it out of the CI matrix if that comparison
+  means nothing.
+
+The suite's `source_model` is also what [bounded suites](#bounded-suites)
+measure its captures and cases against: with a capture limit set, a suite's
+traffic recorded on *its* model is fresh, whatever `defaults.source_model` says.
+[`capture sync`](#managed) keeps both keys when it regenerates the entry.
+
+Set the pair on the suite once the project has two agents on two models. With a
+capture limit set and only `defaults.source_model`, `capture sync`, `doctor` and
+`compare` warn that the second agent's suite has nothing recorded on that model
+and name the key to add.
 
 ### `managed`
 
 `capture sync` regenerates a managed suite's entry — `path` and
 `evaluators` — from what that suite's captures contain, so hand edits inside the
-marker-delimited region are overwritten. The one exception is
-`evaluators.trace_invariants`: no capture can derive a team's rules, so sync
-copies a managed entry's existing `trace_invariants` block into the entry it
-regenerates, verbatim. The marker comment above the region still says hand edits
-are overwritten; that text cannot change (sync finds the region by matching it
-exactly), so this paragraph is where the exception is written down. Every other
-hand edit is overwritten. Set `managed: false` to freeze an entry:
+marker-delimited region are overwritten. There are two exceptions, both things
+no capture can derive, which sync copies from a managed entry into the entry it
+regenerates, verbatim:
+
+- `evaluators.trace_invariants` — a team's rules.
+- `source_model` / `target_model` — the suite's [own pair](#per-suite-models).
+  Sync never writes either key itself, and keeps one you wrote. Indent it like
+  `path:`: sync can only carry forward a region that is valid YAML, and
+  `evalshift validate` says when the file is not.
+
+The marker comment above the region still says hand edits are overwritten; that
+text cannot change (sync finds the region by matching it exactly), so this
+paragraph is where the exceptions are written down. Every other hand edit is
+overwritten. Set `managed: false` to freeze an entry:
 
 ```yaml
 suites:
@@ -1046,8 +1130,8 @@ never touches another's entry either way.
 
 ## `retention`
 
-Bounds how much run history accumulates under `.evalshift/runs/`. Every `run` / `compare` invocation
-writes a fresh `r_<date>_<suite>_<hex>/` directory, so without a cap they pile up indefinitely.
+Bounds how much run history accumulates under `.evalshift/runs/`. Each suite selected by `run` or `compare`
+gets a fresh `r_<date>_<suite>_<hex>/` directory, so without a cap they pile up indefinitely.
 After each **completed** run the orchestrator prunes old directories automatically; an in-progress
 run and the run that just finished are never touched.
 
@@ -1059,7 +1143,7 @@ retention:
 
 | Field                | Type      | Default | Description |
 | -------------------- | --------- | ------- | ----------- |
-| `max_runs_per_suite` | int (≥ 0) | 20      | Keep at most this many run directories **per suite** (grouped by the suite slug in the run id), evicting the oldest by mtime. `0` disables count-based pruning. |
+| `max_runs_per_suite` | int (≥ 0) | 20      | Keep at most this many run directories **per suite** (grouped by run ID slug and recorded suite name), evicting the oldest by mtime. `0` disables count-based pruning. |
 | `run_ttl_days`       | int (≥ 1) | (none)  | Also evict run directories older than this many days. Omit to disable age-based pruning. |
 
 Pruning is grouped per suite, so a rarely-run suite isn't evicted just because another suite is
@@ -1196,10 +1280,14 @@ captures per agent. Without limits, `capture sync` promotes all of them, and eve
 to the suite. CI then replays thousands of rows on both models, plus the judge. After a production
 migration, cases recorded on the old model keep gating CI as if they were still ground truth.
 `max_age` and `max_cases` keep each captured suite a capped, route-balanced sample of recent
-production on `defaults.source_model`, refreshed by `capture sync` and a reviewed PR.
+production on the suite's source model, refreshed by `capture sync` and a reviewed PR.
+
+**The suite's source model** is its own `source_model` when the `suites:` entry sets one, else
+`defaults.source_model` ([Per-suite models](#per-suite-models)). Everywhere below, that is the
+model a suite's captures and cases are measured against.
 
 **Opt-in.** Every behaviour in this section applies only when `max_age` or `max_cases` is set.
-`defaults.source_model` alone changes nothing, since nearly every config sets it. Without the two
+A source model alone changes nothing, since nearly every config sets one. Without the two
 keys, sync promotes and keeps exactly what it did before. The one change that applies either way:
 promoted case files now record `captured_at` (the capture's `created_at`, verbatim) and
 `source_model` (the `model_id` of the capture's first `model_call`, the call a replay re-sends).
@@ -1214,10 +1302,10 @@ case. The summary line then ends `, backfilled capture time and model on N case(
   `promoted_at`, which is later than the capture: it looks younger than it is and is retired
   later, never earlier. A case with neither timestamp is never too old.
 - **On another model** (a capture) or **model-stale** (a case): its recorded model is known and is
-  not `defaults.source_model`. Only with `defaults.source_model` set. Models are compared by bare
+  not the suite's source model. Only when the suite has one. Models are compared by bare
   name: lower-cased, provider prefix dropped (`anthropic/claude-sonnet-5` → `claude-sonnet-5`),
   one trailing snapshot date dropped (`-20260301`, `-2026-08-07`). There is no alias lookup. Set
-  `defaults.source_model` to the id your app sends, not a friendly alias for it, or the guardrail
+  the source model to the id your app sends, not a friendly alias for it, or the guardrail
   below trips.
 - **Eligible**: a capture not yet promoted that survives the usual filters (no events, blocked,
   errored, duplicate), is neither too old nor on another model, and is not **missing earlier
@@ -1228,15 +1316,21 @@ case. The summary line then ends `, backfilled capture time and model on N case(
   history.
 
 **Guardrail.** For each suite, when at least one of its cases and new captures recorded a model
-and none of them was recorded on `defaults.source_model`, sync does not filter that suite by
-model and warns:
+and none of them was recorded on the suite's source model, sync does not filter that suite by
+model and warns, naming the key the model came from:
 
 ```text
-⚠ planner: none of 212 case(s) and capture(s) were recorded on claude-sonnet-5-5 (seen: claude-sonnet-5-20260301 ×212); not filtering by model — check defaults.source_model
+⚠ planner: none of 212 case(s) and capture(s) were recorded on claude-sonnet-5-5 (seen: claude-sonnet-5-20260301 ×212); not filtering by model — check defaults.source_model, or set suites.planner.source_model if this suite runs on a different model
 ```
 
+For a suite that sets its own `source_model` the line ends `— check suites.planner.source_model`.
+
 A typo, an alias, or a migration whose first new-model capture has not arrived yet can neither
-empty a suite nor freeze it.
+empty a suite nor freeze it. The same line is what a second agent on a different model first
+shows up as: every one of its captures is on a model `defaults.source_model` does not name. Give
+that suite its own `source_model` rather than leaving the guardrail to hold — the guardrail stops
+holding as soon as one capture on the default model lands in that suite, and from then on the
+suite's real traffic is "on another model".
 
 **The plan** (with `max_cases` set). Sync plans each suite in four steps:
 
@@ -1384,14 +1478,16 @@ captures.max_cases.`
 CI reads `golden.jsonl` and never touches the bucket, so a stale suite would go unnoticed there.
 `doctor` and `compare` read the case files committed beside `golden.jsonl` and say what is stale.
 The freshness findings appear only with a limit set, and only for `source: captured` suites. They
-measure against `defaults.source_model`, not `--from`.
+measure against the suite's source model (its own `source_model`, else `defaults.source_model`),
+not `--from`.
 
 - `doctor` adds one `suite freshness` row per captured suite: `ok`
   (`alpha: 200 cases, captured 2d–12d ago`), or one `warn` row per finding:
   - `alpha: newest case captured 23d ago (captures.max_age 14d); refresh with evalshift capture sync`
   - `alpha: 18 of 200 cases recorded on another model than claude-sonnet-5-5; evalshift capture sync replaces them as new captures arrive`
     (without `max_cases`, which is what makes sync replace them: `…; set captures.max_cases for evalshift capture sync to replace them`)
-  - `alpha: no case recorded on claude-sonnet-5-5 (seen: claude-sonnet-5-20260301 ×200); check defaults.source_model, or record new captures`
+  - `alpha: no case recorded on claude-sonnet-5-5 (seen: claude-sonnet-5-20260301 ×200); check defaults.source_model, or set suites.alpha.source_model if this suite runs on a different model, or record new captures`
+    (for a suite that sets its own `source_model`: `…; check suites.alpha.source_model, or record new captures`)
   - `alpha: 2940 cases, over captures.max_cases 200; evalshift capture sync trims it`
     (when the reviewed cases alone exceed the cap: `…; evalshift capture sync trims it only down to its 230 reviewed case(s)`)
   - `alpha: 2 case file(s) could not be read; the counts leave them out`
@@ -1400,7 +1496,7 @@ measure against `defaults.source_model`, not `--from`.
   `…; set captures.max_cases` when `max_age` is already set. Existing configs get this nudge;
   `init` scaffolds both limits.
 - `compare` prints the same findings as `⚠` lines above the verdict, for the suite it runs when
-  that suite is named with `--suite-name` or auto-selected as the only wired suite. A suite given
+  that suite is named with `--suite-name`, selected by `--pair`, or auto-selected. A suite given
   by `--suite <path>` gets none.
 
 Neither is ever a failure. The trade-off of route balancing: rate budgets such as
@@ -1441,7 +1537,8 @@ under `.evalshift/captures/` into golden suites at
 `.evalshift/suites/<suite>/golden.jsonl` **and** injects the resulting
 `suites:` block into `evalshift.yaml` between the managed marker comments.
 With `captures.max_age` or `captures.max_cases` set, captures recorded on another
-model than `defaults.source_model` are not promoted; with `captures.max_age` set,
+model than their suite's source model (its own `source_model`, else
+`defaults.source_model`) are not promoted; with `captures.max_age` set,
 neither are captures older than it; with `captures.max_cases` set, it promotes a capped, route-balanced sample instead,
 and retires stale cases as fresh ones replace them (see
 [Bounded suites](#bounded-suites)).

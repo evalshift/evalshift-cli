@@ -23,7 +23,7 @@ checklist) with three jobs:
 - **`eval <suite>`** — a matrix job per discovered suite (the action
   evaluates one suite per invocation), selected with `suite-name:` — the key
   the suite is wired under in `evalshift.yaml`, not its path, so the suite's
-  own evaluator block travels with it (see [Selecting a
+  own evaluator block and its own model pair travel with it (see [Selecting a
   suite](#selecting-a-suite-name-not-path)). Runs `fail-on: policy`, so the verdict
   is the one this run computed against its own `migration_policy` block in
   `evalshift.yaml` and pushed inside the bundle. `evalshift-version` is pinned
@@ -173,6 +173,15 @@ instead. There is no warning — a bare path is a legitimate way to run a suite
 that has no entry under `suites:`. If the top level is `semantic` + `llm_judge`
 and the suite's rows are tool calls, nothing scores at all and the run fails at
 `analyze` with `scores.jsonl is empty`.
+
+The same holds for a suite's **own models**. The action has no input for
+either model: each matrix job runs the pair `evalshift.yaml` gives its suite,
+`suites.<name>.source_model` / `target_model` where the entry sets them and
+`defaults` otherwise ([Per-suite models](configuration.md#per-suite-models)).
+So two agents on two models need no workflow change, only the keys. Select
+such a suite by path and it runs the `defaults` pair instead, again with no
+warning. The two keys need an `evalshift-version` newer than `1.7.0`; an
+older CLI rejects them as unknown keys (see [Pin drift](#pin-drift)).
 
 So: a suite with an entry under `suites:` is selected by name, which is what
 `init --ci` scaffolds. `suite:` is for a one-off file outside the config.

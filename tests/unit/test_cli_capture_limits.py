@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from dataclasses import replace
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from evalshift_cli.cli.commands import capture as capture_module
@@ -844,3 +846,117 @@ def test_a_wired_suite_without_captures_stays_wired(
 
     assert _wired(tmp_path) == {"alpha", "old"}
     assert len(_cases(tmp_path, "old")) == 2
+
+
+# ---------------------------------------------------------------------------
+# Per-suite source model — ``suites.<name>.source_model``
+# ---------------------------------------------------------------------------
+
+
+def _set_suite_model(path: Path, suite: str, model: str) -> None:
+    """Hand-write ``source_model`` into a suite's entry inside the managed region."""
+    text = path.read_text(encoding="utf-8")
+    assert f"  {suite}:\n" in text
+    path.write_text(
+        text.replace(f"  {suite}:\n", f"  {suite}:\n    source_model: {model}\n", 1),
+        encoding="utf-8",
+    )
+
+
+def test_a_suite_is_measured_against_its_own_source_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(3):
+        _put(tmp_path, f"cap_{i}", suite="beta", model_id="gpt-5.4-mini")
+    _config(tmp_path / "evalshift.yaml")  # defaults.source_model: claude-sonnet-5
+    _at(monkeypatch, 12)
+
+    first = _sync(tmp_path)
+
+    assert (
+        "not filtering by model — check defaults.source_model, or set "
+        "suites.beta.source_model if this suite runs on a different model"
+    ) in _flat(first)
+
+    _set_suite_model(tmp_path / "evalshift.yaml", "beta", "gpt-5.4-mini")
+    second = _sync(tmp_path)
+
+    assert "not filtering by model" not in _flat(second)
+    assert len(_cases(tmp_path, "beta")) == 3
+    assert "source_model: gpt-5.4-mini" in (tmp_path / "evalshift.yaml").read_text("utf-8")
+
+
+def test_a_suite_that_names_its_model_keeps_its_traffic_despite_a_stray_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(3):
+        _put(tmp_path, f"real_{i}", suite="beta", model_id="gpt-5.4-mini")
+    _put(tmp_path, "stray", suite="beta")  # one capture on the default model
+    _config(tmp_path / "evalshift.yaml")
+    _at(monkeypatch, 12)
+    _sync(tmp_path)
+    # ES-95: the stray keeps the guardrail from tripping, so only it is eligible.
+    assert _cases(tmp_path, "beta") == {"stray"}
+
+    _set_suite_model(tmp_path / "evalshift.yaml", "beta", "gpt-5.4-mini")
+    result = _sync(tmp_path)
+
+    assert _cases(tmp_path, "beta") == {"real_0", "real_1", "real_2"}
+    assert "retired 1 (1 on another model)" in _flat(result)
+
+
+def test_two_suites_are_each_measured_against_their_own_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(3):
+        _put(tmp_path, f"a_{i}")  # alpha, on the default model
+        _put(tmp_path, f"b_{i}", suite="beta", model_id="gpt-5.4-mini")
+    _config(tmp_path / "evalshift.yaml")
+    _at(monkeypatch, 12)
+    _sync(tmp_path)
+    _set_suite_model(tmp_path / "evalshift.yaml", "beta", "gpt-5.4-mini")
+    # One capture per suite on the *other* suite's model.
+    _put(tmp_path, "a_other", created_at="2026-06-11T12:00:00+00:00", model_id="gpt-5.4-mini")
+    _put(tmp_path, "b_other", suite="beta", created_at="2026-06-11T12:00:00+00:00")
+
+    result = _sync(tmp_path)
+
+    assert _cases(tmp_path) == {"a_0", "a_1", "a_2"}
+    assert _cases(tmp_path, "beta") == {"b_0", "b_1", "b_2"}
+    assert _flat(result).count("not eligible: 1 on another model") == 2
+
+
+def test_a_wrong_suite_model_names_the_suite_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(3):
+        _put(tmp_path, f"cap_{i}", suite="beta")
+    _config(tmp_path / "evalshift.yaml")
+    _at(monkeypatch, 12)
+    _sync(tmp_path)
+    _set_suite_model(tmp_path / "evalshift.yaml", "beta", "gpt-9")
+
+    result = _sync(tmp_path)
+
+    flat = _flat(result)
+    assert "beta: none of 3 case(s) and capture(s) were recorded on gpt-9" in flat
+    assert "not filtering by model — check suites.beta.source_model" in flat
+    assert "check defaults.source_model" not in flat
+    assert len(_cases(tmp_path, "beta")) == 3
+
+
+def test_the_guardrail_prints_a_suite_name_literally() -> None:
+    """A suite named like Rich markup must not vanish from the key the advice names."""
+    buf = io.StringIO()
+
+    capture_module._suite_rules(
+        "we[bold]ird",
+        capture_module._SyncLimits(max_cases=3, source_model="claude-sonnet-5"),
+        now=datetime(2026, 6, 12, 12, tzinfo=UTC),
+        recorded_models=["gpt-5.4-mini"],
+        console=Console(file=buf, width=400, color_system=None),
+    )
+
+    said = buf.getvalue()
+    assert said.startswith("⚠ we[bold]ird: none of 1 case(s) and capture(s)")
+    assert "or set suites.we[bold]ird.source_model if this suite runs on a different model" in said

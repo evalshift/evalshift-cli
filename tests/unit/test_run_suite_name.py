@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
 
 from evalshift_cli.cli.commands.run import UnknownSuiteNameError, _resolve_suite_path
 from evalshift_cli.config.models import EvalShiftConfig
@@ -21,14 +22,14 @@ def _cfg(suites: dict[str, Any] | None = None) -> EvalShiftConfig:
     )
 
 
-def test_explicit_suite_path_wins() -> None:
-    resolved = _resolve_suite_path(
-        suite_path=Path("custom.jsonl"),
-        suite_name="promoted",
-        cfg=_cfg({"promoted": {"source": "captured", "path": "x.jsonl"}}),
-        config_path=Path("evalshift.yaml"),
-    )
-    assert resolved == Path("custom.jsonl")
+def test_explicit_suite_path_and_name_conflict() -> None:
+    with pytest.raises(typer.BadParameter, match="--suite and --suite-name"):
+        _resolve_suite_path(
+            suite_path=Path("custom.jsonl"),
+            suite_name="promoted",
+            cfg=_cfg({"promoted": {"source": "captured", "path": "x.jsonl"}}),
+            config_path=Path("evalshift.yaml"),
+        )
 
 
 def test_suite_name_resolves_relative_to_config_dir() -> None:

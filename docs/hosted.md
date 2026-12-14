@@ -166,6 +166,11 @@ Run the whole local pipeline, then push:
 evalshift compare --suite-name <suite> --yes --push
 ```
 
+With multiple `--pair` options, `compare --push` uploads each completed run
+separately. The manifest uses the recorded suite name and the models the run
+called. The configuration hash uses the suite's configured models. For
+`bundle` and `push`, choose at most one of `--suite` and `--suite-name`.
+
 `push` validates the bundle against the same schema the server uses before it
 opens a connection, so a stale, hand-edited, or foreign bundle fails locally in
 under a second instead of after a full upload:
@@ -313,7 +318,7 @@ The bundle itself contains:
 | `aggregate`, `analysis`, `decision`, `economics` | Pass/fail counts, statistical comparisons, the migration verdict, and per-role token/cost/latency rollups. Numbers and verdict labels, not content. `decision.policy` is the resolved `migration_policy` this run's verdict was computed under — every top-level budget with its default applied, plus `slices` — or `null` when no `migration_policy` is configured. It therefore carries `max_invariant_violations` (default `0`) even when the config has no trace rules; hosted EvalShift accepts and stores it (since 2026-10-08) but never re-evaluates it — a run that carries its own policy is answered with the CLI's decision, which did check it, and only runs pushed without a policy fall back to the server's six-budget re-check. It is what lets the hosted gate check a pull request against the exact budgets the verdict used, instead of a separate policy configured elsewhere. |
 | `methodology_notes` | The model ids and the statistical-contract sentences shown in every report. |
 | `insights` | The machine-written run narrative, when one was generated. It is prose *about* your run and can paraphrase or quote the regressions it summarizes. |
-| `evaluator_config` | Config version; the prompt list **metadata only** — prompt names, file paths, and variable names, with every prompt body replaced by a `content_hash`; the whole `defaults` block (model ids, concurrency, cache flag, cost ceiling, max_tokens, samples_per_example); an always-empty `slices` list (a legacy key, kept so `eval_config_hash` does not change — the top-level `slices:` config key was removed); and the full evaluators block — which includes each `llm_judge` entry's `criterion_prompt` text, so keep judge criteria free of secrets. An empty `trace_invariants` list is left out of it, so a config without trace rules keeps its `eval_config_hash`; adding rules changes the hash like any other evaluator edit. |
+| `evaluator_config` | Config version; the prompt list **metadata only** — prompt names, file paths, and variable names, with every prompt body replaced by a `content_hash`; the whole `defaults` block (model ids, concurrency, cache flag, cost ceiling, max_tokens, samples_per_example), where `source_model` / `target_model` are the pair configured for the run's suite — its own keys where the `suites:` entry sets them, `defaults` otherwise, so a suite without model keys keeps its `eval_config_hash` and one whose key differs from `defaults` starts a new baseline lineage, as editing `defaults` does; an always-empty `slices` list (a legacy key, kept so `eval_config_hash` does not change — the top-level `slices:` config key was removed); and the full evaluators block — which includes each `llm_judge` entry's `criterion_prompt` text, so keep judge criteria free of secrets. An empty `trace_invariants` list is left out of it, so a config without trace rules keeps its `eval_config_hash`; adding rules changes the hash like any other evaluator edit. |
 | `dataset_snapshot` | Suite path, example count, slice names, and one `examples_hash`. **No example content.** |
 
 ### What never leaves your machine

@@ -719,6 +719,7 @@ def _write_judge_config(
     source: str | None = "anthropic/claude-sonnet-4-5",
     target: str | None = "gemini/gemini-2.5-pro",
     judges: tuple[str, ...] = ("gemini/gemini-3.1-flash-lite-preview",),
+    suites: str = "",
 ) -> None:
     defaults = ""
     if source is not None:
@@ -733,7 +734,8 @@ def _write_judge_config(
     (cwd / CONFIG_FILENAME).write_text(
         "prompts:\n  - {id: a, detection: manual, content: hi}\n"
         + (f"defaults:\n{defaults}" if defaults else "")
-        + (f"evaluators:\n  llm_judge:\n{judge_block}" if judges else ""),
+        + (f"evaluators:\n  llm_judge:\n{judge_block}" if judges else "")
+        + suites,
         encoding="utf-8",
     )
 
@@ -792,6 +794,72 @@ class TestJudgeFamilyCheck:
 
     def test_silent_when_no_config_exists(self, tmp_path: Path) -> None:
         assert _judge_rows(run_checks(cwd=tmp_path, env=_empty_env())) == []
+
+    _ROUTER_ON_GEMINI = (
+        "suites:\n  router:\n    path: router.jsonl\n"
+        "    source_model: gemini/gemini-2.5-flash\n    target_model: gemini/gemini-2.5-pro\n"
+    )
+
+    def test_a_suite_on_the_judges_family_warns_for_that_suite(self, tmp_path: Path) -> None:
+        _write_judge_config(
+            tmp_path,
+            source="anthropic/claude-sonnet-4-5",
+            target="anthropic/claude-haiku-4-5",
+            suites=self._ROUTER_ON_GEMINI,
+        )
+        [row] = _judge_rows(run_checks(cwd=tmp_path, env=_empty_env()))
+        assert row.status == "warn"
+        assert row.detail.startswith("suite router: judge `gemini/gemini-3.1-flash-lite-preview`")
+        assert "source and target" in row.detail
+
+    def test_a_suite_pair_is_checked_even_without_defaults(self, tmp_path: Path) -> None:
+        _write_judge_config(tmp_path, source=None, target=None, suites=self._ROUTER_ON_GEMINI)
+        [row] = _judge_rows(run_checks(cwd=tmp_path, env=_empty_env()))
+        assert row.status == "warn"
+        assert row.detail.startswith("suite router: ")
+
+    def test_ok_row_when_no_suite_pair_overlaps_either(self, tmp_path: Path) -> None:
+        _write_judge_config(
+            tmp_path,
+            judges=("openai/gpt-4.1-mini",),
+            suites=self._ROUTER_ON_GEMINI,
+        )
+        [row] = _judge_rows(run_checks(cwd=tmp_path, env=_empty_env()))
+        assert row.status == "ok"
+
+    def test_suites_sharing_an_overlap_are_one_row_naming_each(self, tmp_path: Path) -> None:
+        _write_judge_config(
+            tmp_path,
+            source="anthropic/claude-sonnet-4-5",
+            target="anthropic/claude-haiku-4-5",
+            suites=(
+                "suites:\n"
+                "  router:\n    path: router.jsonl\n    source_model: gemini/gemini-2.5-pro\n"
+                "  triage:\n    path: triage.jsonl\n    source_model: gemini/gemini-2.5-flash\n"
+            ),
+        )
+        [row] = _judge_rows(run_checks(cwd=tmp_path, env=_empty_env()))
+        assert row.status == "warn"
+        assert row.detail.startswith("suites router, triage: judge `gemini/")
+
+    def test_the_ok_row_counts_only_the_judges_it_compared(self, tmp_path: Path) -> None:
+        # ``b`` has no target anywhere, so its Anthropic judge was never compared with a pair:
+        # counting it as "from a third family" would vouch for a judge nobody checked.
+        _write_judge_config(
+            tmp_path,
+            source="anthropic/claude-sonnet-4-5",
+            target=None,
+            judges=("openai/gpt-4.1-mini",),
+            suites=(
+                "suites:\n"
+                "  a:\n    path: a.jsonl\n    target_model: anthropic/claude-haiku-4-5\n"
+                "  b:\n    path: b.jsonl\n    evaluators:\n      llm_judge:\n"
+                "        - criterion_name: own\n          criterion_prompt: which is better?\n"
+                "          judge_model: anthropic/claude-opus-4-1\n"
+            ),
+        )
+        [row] = _judge_rows(run_checks(cwd=tmp_path, env=_empty_env()))
+        assert (row.status, row.detail) == ("ok", "1 judge model from a third family")
 
 
 def _key_rows(results: list[CheckResult]) -> list[CheckResult]:
@@ -927,7 +995,13 @@ class TestCapturesStoreCheck:
 
 class TestSuiteFreshnessCheck:
     def _project(
-        self, tmp_path: Path, *, captures: str, ages_days: list[int], model: str = "claude-sonnet-5"
+        self,
+        tmp_path: Path,
+        *,
+        captures: str,
+        ages_days: list[int],
+        model: str = "claude-sonnet-5",
+        suite_model: str | None = None,
     ) -> None:
         (tmp_path / CONFIG_FILENAME).write_text(
             "prompts:\n  - id: p\n    detection: manual\n    content: '{input}'\n"
@@ -935,7 +1009,8 @@ class TestSuiteFreshnessCheck:
             "defaults:\n  source_model: claude-sonnet-5\n"
             f"{captures}"
             "suites:\n  alpha:\n    source: captured\n"
-            "    path: .evalshift/suites/alpha/golden.jsonl\n",
+            "    path: .evalshift/suites/alpha/golden.jsonl\n"
+            + (f"    source_model: {suite_model}\n" if suite_model else ""),
             encoding="utf-8",
         )
         now = datetime.now(UTC)
@@ -969,6 +1044,37 @@ class TestSuiteFreshnessCheck:
         [row] = self._rows(tmp_path)
         assert row.status == "warn"
         assert "newest case captured 23d ago (captures.max_age 14d)" in row.detail
+
+    def test_a_suite_on_its_own_model_is_ok(self, tmp_path: Path) -> None:
+        self._project(
+            tmp_path,
+            captures="captures:\n  max_age: 14d\n",
+            ages_days=[2],
+            model="gpt-5.4-mini",
+            suite_model="gpt-5.4-mini",
+        )
+        [row] = self._rows(tmp_path)
+        assert row.status == "ok"
+
+    def test_a_suite_off_its_own_model_names_the_suite_key(self, tmp_path: Path) -> None:
+        self._project(
+            tmp_path,
+            captures="captures:\n  max_age: 14d\n",
+            ages_days=[2],  # recorded on claude-sonnet-5
+            suite_model="gpt-5.4-mini",
+        )
+        [row] = self._rows(tmp_path)
+        assert row.status == "warn"
+        assert "alpha: no case recorded on gpt-5.4-mini" in row.detail
+        assert row.detail.endswith("check suites.alpha.source_model, or record new captures")
+
+    def test_an_inherited_model_mismatch_suggests_the_suite_key(self, tmp_path: Path) -> None:
+        self._project(
+            tmp_path, captures="captures:\n  max_age: 14d\n", ages_days=[2], model="gpt-5.4-mini"
+        )
+        [row] = self._rows(tmp_path)
+        assert row.status == "warn"
+        assert "check defaults.source_model, or set suites.alpha.source_model" in row.detail
 
     def test_no_rows_without_limits(self, tmp_path: Path) -> None:
         self._project(tmp_path, captures="", ages_days=[30])

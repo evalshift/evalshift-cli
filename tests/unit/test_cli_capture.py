@@ -15,6 +15,7 @@ from evalshift_cli.cli.commands.capture import _build_suite_entries, _declared_t
 from evalshift_cli.cli.commands.init import CAPTURES_SCAFFOLD, render_minimal_config
 from evalshift_cli.cli.main import app
 from evalshift_cli.config.loader import load_config
+from evalshift_cli.config.models import SuiteEvaluatorsOverride, ToolSelectionEvaluatorConfig
 from evalshift_cli.suite.loader import load_jsonl
 
 runner = CliRunner()
@@ -2541,6 +2542,145 @@ def test_sync_round_trips_hand_written_trace_invariants_through_the_config(
     # Every other key is still regenerated.
     assert override.tool_selection is not None
     assert [e.name for e in override.tool_selection] == ["routing"]
+    # ...and the rewritten region is stable from here on.
+    settled = config.read_text(encoding="utf-8")
+    assert _invoke(["sync", "--config", str(config)], tmp_path).exit_code == 0
+    assert config.read_text(encoding="utf-8") == settled
+
+
+# ---------------------------------------------------------------------------
+# sync — a hand-written model pair survives regeneration
+# ---------------------------------------------------------------------------
+
+
+def test_sync_keeps_a_managed_suites_model_pair(tmp_path: Path) -> None:
+    """Nobody can derive a migration target from a capture; regeneration must not drop it."""
+    config_path = tmp_path / "evalshift.yaml"
+    suite_path = tmp_path / "suites" / "router" / "golden.jsonl"
+    suite_path.parent.mkdir(parents=True)
+    suite_path.write_text("", encoding="utf-8")
+    existing = {
+        "router": {
+            "source": "captured",
+            "path": "suites/router/golden.jsonl",
+            "evaluators": {"tool_selection": [{"name": "old"}]},
+            "source_model": "gpt-5.4-mini",
+            "target_model": "gpt-5.6-luna",
+        },
+    }
+
+    entries, frozen = _build_suite_entries(
+        {"router": suite_path}, {"router": None}, config_path=config_path, existing=existing
+    )
+
+    assert frozen == {}
+    assert entries["router"] == {
+        "source": "captured",
+        "path": "suites/router/golden.jsonl",
+        "source_model": "gpt-5.4-mini",
+        "target_model": "gpt-5.6-luna",
+    }
+    # Written right after ``path``, ahead of any generated ``evaluators`` block.
+    assert list(entries["router"]) == ["source", "path", "source_model", "target_model"]
+
+
+def test_sync_keeps_only_the_model_key_that_was_written(tmp_path: Path) -> None:
+    config_path = tmp_path / "evalshift.yaml"
+    suite_path = tmp_path / "golden.jsonl"
+    suite_path.write_text("", encoding="utf-8")
+    prior = {"source": "captured", "path": "golden.jsonl", "source_model": "gpt-5.4-mini"}
+
+    entries, _ = _build_suite_entries(
+        {"s": suite_path}, {"s": None}, config_path=config_path, existing={"s": prior}
+    )
+
+    assert entries["s"]["source_model"] == "gpt-5.4-mini"
+    assert "target_model" not in entries["s"]
+
+
+def test_sync_does_not_carry_a_model_key_written_as_null(tmp_path: Path) -> None:
+    """``null`` means "inherit" -- the same thing the regenerated entry says by omitting it."""
+    config_path = tmp_path / "evalshift.yaml"
+    suite_path = tmp_path / "golden.jsonl"
+    suite_path.write_text("", encoding="utf-8")
+    prior = {
+        "source": "captured",
+        "path": "golden.jsonl",
+        "source_model": None,
+        "target_model": "gpt-5.6-luna",
+    }
+
+    entries, _ = _build_suite_entries(
+        {"s": suite_path}, {"s": None}, config_path=config_path, existing={"s": prior}
+    )
+
+    assert entries["s"] == {
+        "source": "captured",
+        "path": "golden.jsonl",
+        "target_model": "gpt-5.6-luna",
+    }
+
+
+def test_sync_puts_kept_models_ahead_of_generated_evaluators(tmp_path: Path) -> None:
+    config_path = tmp_path / "evalshift.yaml"
+    suite_path = tmp_path / "golden.jsonl"
+    suite_path.write_text("", encoding="utf-8")
+    prior = {"source": "captured", "path": "golden.jsonl", "target_model": "gpt-5.6-luna"}
+    derived = SuiteEvaluatorsOverride(
+        tool_selection=[ToolSelectionEvaluatorConfig(name="routing")],
+    )
+
+    entries, _ = _build_suite_entries(
+        {"s": suite_path}, {"s": derived}, config_path=config_path, existing={"s": prior}
+    )
+
+    assert list(entries["s"]) == ["source", "path", "target_model", "evaluators"]
+
+
+def test_sync_preview_of_a_frozen_suite_shows_its_model_pair(tmp_path: Path) -> None:
+    """The ``managed: false`` preview is what sync *would* write -- the pair included."""
+    config_path = tmp_path / "evalshift.yaml"
+    suite_path = tmp_path / "golden.jsonl"
+    suite_path.write_text("", encoding="utf-8")
+    prior = {
+        "managed": False,
+        "source": "captured",
+        "path": "golden.jsonl",
+        "source_model": "gpt-5.4-mini",
+        "target_model": "gpt-5.6-luna",
+    }
+
+    entries, frozen = _build_suite_entries(
+        {"s": suite_path}, {"s": None}, config_path=config_path, existing={"s": prior}
+    )
+
+    assert entries["s"] is prior
+    assert frozen["s"]["source_model"] == "gpt-5.4-mini"
+    assert frozen["s"]["target_model"] == "gpt-5.6-luna"
+
+
+def test_sync_round_trips_a_hand_written_model_pair_through_the_config(tmp_path: Path) -> None:
+    """End to end: a pair hand-added to a managed entry survives a re-sync on disk."""
+    _write_capture(tmp_path, capture_id="cap_1", suite="alpha")
+    config = tmp_path / "evalshift.yaml"
+    _write_min_config(config)
+    assert _invoke(["sync", "--config", str(config)], tmp_path).exit_code == 0
+    text = config.read_text(encoding="utf-8")
+    assert "  alpha:\n" in text
+    config.write_text(
+        text.replace(
+            "  alpha:\n",
+            "  alpha:\n    source_model: gpt-5.4-mini\n    target_model: gpt-5.6-luna\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+    result = _invoke(["sync", "--config", str(config)], tmp_path)
+
+    assert result.exit_code == 0, result.stdout
+    models = load_config(config).models_for("alpha")
+    assert (models.source, models.target) == ("gpt-5.4-mini", "gpt-5.6-luna")
     # ...and the rewritten region is stable from here on.
     settled = config.read_text(encoding="utf-8")
     assert _invoke(["sync", "--config", str(config)], tmp_path).exit_code == 0

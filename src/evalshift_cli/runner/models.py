@@ -168,7 +168,7 @@ class RunState(_StrictModel):
         suite_path: Original path to the JSONL suite, kept verbatim
             so reports can quote it back.
         suite_name: The ``suites:`` key the run was launched with
-            (``--suite-name``), or ``None`` for a raw ``--suite <path>`` run.
+            (automatic, ``--suite-name`` or ``--pair``), or ``None`` for a raw ``--suite <path>`` run.
             Recorded because evaluate/report/bundle all run *after* the CLI
             invocation is gone and each needs to resolve the same per-suite
             evaluator set via

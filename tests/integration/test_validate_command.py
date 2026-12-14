@@ -192,6 +192,24 @@ class TestValidateJudgeFamily:
         assert result.exit_code == 0, result.stdout
         assert "self-preference" not in result.stdout
 
+    def test_a_suites_own_pair_is_checked_and_named(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # Silent for the defaults pair (test above); the suite's own target is the judge's family.
+        project = self._project(tmp_path, judge="openai/gpt-4.1-mini")
+        cfg = project / "evalshift.yaml"
+        cfg.write_text(
+            cfg.read_text(encoding="utf-8")
+            + "suites:\n  router:\n    path: golden.jsonl\n    target_model: openai/gpt-4.1\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(project)
+        result = runner.invoke(app, ["validate"])
+        assert result.exit_code == 0, result.stdout
+        flat = " ".join(result.stdout.split())
+        assert "suite router: judge `openai/gpt-4.1-mini` shares a model family" in flat
+        assert "with the target model" in flat
+
 
 # ---------------------------------------------------------------------------
 # Stringified history (advisory — never changes the exit code)

@@ -43,7 +43,7 @@ app = typer.Typer(
     ),
     epilog=(
         "Pipeline: init -> doctor -> run -> evaluate -> analyze -> report. "
-        "'evalshift compare' runs it end to end on one suite. 'run'/'compare' "
+        "'evalshift compare' runs it end to end per selected suite. 'run'/'compare' "
         "call real models and cost money — pass '--yes' to skip the "
         "cost-confirmation prompt. "
         "Full agent guide: EVALSHIFT.md (written by 'evalshift init')."

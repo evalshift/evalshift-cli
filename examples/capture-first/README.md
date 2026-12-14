@@ -100,7 +100,7 @@ not on `defaults.source_model`. With the block in place, `sync` promotes none of
 them:
 
 ```
-⚠ oncall_triage: none of 3 case(s) and capture(s) were recorded on gemini-3.1-flash-lite-preview (seen: demo/triage-router ×3); not filtering by model — check defaults.source_model
+⚠ oncall_triage: none of 3 case(s) and capture(s) were recorded on gemini-3.1-flash-lite-preview (seen: demo/triage-router ×3); not filtering by model — check defaults.source_model, or set suites.oncall_triage.source_model if this suite runs on a different model
 ✓ promoted 0 capture(s) into 0 suite(s).
   oncall_triage: 0 cases — kept 0, retired 0, added 0 of 0 eligible; not eligible: 3 older than 14d
 ```

@@ -20,8 +20,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
+import typer
 import yaml
 from rich.console import Group, RenderableType
+from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
@@ -423,6 +425,29 @@ class AmbiguousSuiteError(ValueError):
         )
 
 
+def missing_models_message(suite_name: str | None) -> str:
+    """The ``run`` / ``compare`` error for a run with no source or target model.
+
+    Args:
+        suite_name: The selected suite's config key, or ``None`` for a raw path.
+
+    Returns:
+        One Rich-markup line.
+    """
+    if suite_name is None:
+        return (
+            "[red]✗[/red] missing model selection: pass [bold]--from[/bold] / "
+            "[bold]--to[/bold] or set [bold]defaults.source_model[/bold] / "
+            "[bold]defaults.target_model[/bold] in evalshift.yaml."
+        )
+    return (
+        "[red]✗[/red] missing model selection: pass [bold]--from[/bold] / "
+        "[bold]--to[/bold], or set [bold]source_model[/bold] / [bold]target_model[/bold] "
+        f"under [bold]suites.{escape(suite_name)}[/bold] or [bold]defaults[/bold] "
+        "in evalshift.yaml."
+    )
+
+
 def selected_suite_name(
     *,
     suite_path: Path | None,
@@ -444,6 +469,8 @@ def selected_suite_name(
     Returns:
         The selected suite's name, or ``None`` when the run is not on a named suite.
     """
+    if suite_path is not None and suite_name is not None:
+        raise typer.BadParameter("--suite and --suite-name are mutually exclusive.")
     if suite_path is not None:
         return None
     if suite_name is not None:
@@ -463,10 +490,24 @@ def resolve_suite_path(
     cfg: EvalShiftConfig,
     config_path: Path,
 ) -> Path:
-    """Resolve which suite file a command should load.
+    """Return only the path for callers that do not need the selected name."""
+    _, path = resolve_suite(
+        suite_path=suite_path, suite_name=suite_name, cfg=cfg, config_path=config_path
+    )
+    return path
 
-    Precedence: an explicit ``--suite`` path wins; then ``--suite-name`` (looked
-    up in ``cfg.suites`` and resolved relative to the config file's directory).
+
+def resolve_suite(
+    *,
+    suite_path: Path | None,
+    suite_name: str | None,
+    cfg: EvalShiftConfig,
+    config_path: Path,
+) -> tuple[str | None, Path]:
+    """Resolve the suite identity and file together.
+
+    Select by ``--suite`` path or by ``--suite-name`` (looked up in ``cfg.suites``
+    and resolved relative to the config file's directory).
     When neither is given, a single wired suite is auto-selected so bare
     ``evalshift compare`` works after ``capture sync``; with several wired suites the
     choice is ambiguous and must be named. Falling back to a ``golden.jsonl``
@@ -480,16 +521,16 @@ def resolve_suite_path(
             relative to its parent directory.
 
     Returns:
-        The resolved suite file path.
+        The config key (or ``None`` for a raw file) and resolved suite file path.
 
     Raises:
+        typer.BadParameter: If both selectors were given.
         UnknownSuiteNameError: If ``suite_name`` is not present in ``cfg.suites``.
         AmbiguousSuiteError: If no suite is given but ``cfg.suites`` has >1 entry.
     """
-    config_dir = config_path.resolve().parent
+    name = selected_suite_name(suite_path=suite_path, suite_name=suite_name, cfg=cfg)
     if suite_path is not None:
-        return suite_path
-    name = selected_suite_name(suite_path=None, suite_name=suite_name, cfg=cfg)
+        return None, suite_path
     if name is not None:
         entry = cfg.suites.get(name)
         if entry is None:
@@ -498,13 +539,13 @@ def resolve_suite_path(
                 known=sorted(cfg.suites),
                 invocation=format_invocation(),
             )
-        return config_dir / entry.path
+        return name, config_path.resolve().parent / entry.path
     if len(cfg.suites) > 1:
         raise AmbiguousSuiteError(
             suite_names=sorted(cfg.suites),
             invocation=format_invocation(),
         )
-    return Path(SUITE_FILENAME)
+    return None, Path(SUITE_FILENAME)
 
 
 def resolve_suite_override(
@@ -556,9 +597,11 @@ __all__ = [
     "derive_suite_slug",
     "format_invocation",
     "inject_suites_block",
+    "missing_models_message",
     "parse_suites_region",
     "render_suites_region",
     "render_suites_yaml",
+    "resolve_suite",
     "resolve_suite_override",
     "resolve_suite_path",
     "selected_suite_name",

@@ -36,15 +36,16 @@ from rich.text import Text
 
 from evalshift_cli.analysis.statistics import ComparisonResult, uniform_change
 from evalshift_cli.captures.freshness import suite_freshness
-from evalshift_cli.cli.commands._star import print_star_prompt
-from evalshift_cli.cli.commands._suites import (
-    SUITE_FILENAME,
-    AmbiguousSuiteError,
-    UnknownSuiteNameError,
-    derive_suite_slug,
-    resolve_suite_path,
-    selected_suite_name,
+from evalshift_cli.cli.commands._run_selection import (
+    PairOption,
+    RunSelection,
+    SourceOption,
+    SuiteNameOption,
+    SuitePathOption,
+    TargetOption,
+    prepare_runs,
 )
+from evalshift_cli.cli.commands._star import print_star_prompt
 from evalshift_cli.cli.commands.analyze import (
     GATE_SEVERITIES,
     EmptyScoresError,
@@ -61,23 +62,18 @@ from evalshift_cli.cli.commands.doctor import (
 from evalshift_cli.cli.commands.evaluate import (
     NoEvaluatorsError,
     NoPairsError,
-    preflight_evaluator_keys,
     run_evaluate,
 )
 from evalshift_cli.cli.commands.report import run_report
 from evalshift_cli.cli.commands.run import cache_replay_notice
-from evalshift_cli.config.loader import ConfigError, load_config
+from evalshift_cli.config.loader import ConfigError
 from evalshift_cli.config.models import EvalShiftConfig, EvaluatorsConfig
 from evalshift_cli.evaluators.keys import LLM_JUDGE_KIND, SEMANTIC_EVALUATOR_NAME, EvaluatorKeyGap
 from evalshift_cli.evaluators.tool_loader import ToolLoaderError
 from evalshift_cli.hosted.push import PushError, push_local_run
 from evalshift_cli.models.client import deferred_console_warnings
-from evalshift_cli.models.registry import (
-    Provider,
-    missing_api_keys,
-    resolve_model,
-)
 from evalshift_cli.parsers.base import PromptParseError
+from evalshift_cli.runner.checkpoint import CheckpointError
 from evalshift_cli.runner.orchestrator import (
     COST_CONFIRM_THRESHOLD_USD,
     ProgressEvent,
@@ -86,7 +82,6 @@ from evalshift_cli.runner.orchestrator import (
     preflight_cost,
     run_orchestrator,
 )
-from evalshift_cli.suite.loader import SuiteError, load_jsonl
 from evalshift_cli.utils.templating import SuiteCompatibilityError
 
 # ---------------------------------------------------------------------------
@@ -281,22 +276,6 @@ def _evaluator_family_summary(
     return " · ".join(families) if families else "(none)"
 
 
-def _missing_keys(
-    models: tuple[str, ...],
-    env: os._Environ[str],
-) -> list[tuple[str, Provider, tuple[str, ...]]]:
-    seen: set[str] = set()
-    missing: list[tuple[str, Provider, tuple[str, ...]]] = []
-    for m in models:
-        if m in seen:
-            continue
-        seen.add(m)
-        keys = missing_api_keys(m, env)
-        if keys:
-            missing.append((m, resolve_model(m).provider, keys))
-    return missing
-
-
 def _parse_gate(raw: str) -> frozenset[str]:
     if not raw.strip():
         return frozenset()
@@ -368,9 +347,7 @@ def _warn_if_legacy_name(ctx: typer.Context) -> None:
     )
 
 
-def _freshness_lines(
-    cfg: EvalShiftConfig, suite_name: str | None, suite_path: Path, source_model: str | None
-) -> list[str]:
+def _freshness_lines(cfg: EvalShiftConfig, suite_name: str | None, suite_path: Path) -> list[str]:
     """``⚠`` lines for a stale captured suite (spec §7).
 
     compare drops doctor's ``warn`` rows, so it asks for the findings itself. Only for a named
@@ -383,8 +360,9 @@ def _freshness_lines(
             :func:`~evalshift_cli.cli.commands._suites.selected_suite_name`), or ``None`` for
             a suite given by path.
         suite_path: The resolved ``golden.jsonl``; its case files sit beside it.
-        source_model: ``defaults.source_model``, which cases should be recorded on; ``None``
-            turns the model findings off.
+
+    Cases are measured against the suite's configured source model
+    (``suites.<name>.source_model``, else ``defaults.source_model``) -- never ``--from``.
 
     Returns:
         One Rich-markup line per finding; empty when there is nothing to say.
@@ -395,12 +373,14 @@ def _freshness_lines(
     entry = cfg.suites.get(suite_name)
     if entry is None or entry.source != "captured":
         return []
+    models = cfg.models_for(suite_name)
     fresh = suite_freshness(
         suite_name,
         suite_path.parent,
         max_age=captures.max_age,
         max_cases=captures.max_cases,
-        source_model=source_model,
+        source_model=models.source,
+        source_model_key=models.source_key,
         now=datetime.now(UTC),
     )
     if fresh is None:
@@ -410,22 +390,8 @@ def _freshness_lines(
 
 def compare_command(
     ctx: typer.Context,
-    source: Annotated[
-        str | None,
-        typer.Option(
-            "--from",
-            "-f",
-            help="Source model id or alias. Overrides config defaults.source_model.",
-        ),
-    ] = None,
-    target: Annotated[
-        str | None,
-        typer.Option(
-            "--to",
-            "-t",
-            help="Target model id or alias. Overrides config defaults.target_model.",
-        ),
-    ] = None,
+    source: SourceOption = None,
+    target: TargetOption = None,
     config_path: Annotated[
         Path,
         typer.Option(
@@ -436,26 +402,9 @@ def compare_command(
             dir_okay=False,
         ),
     ] = Path(CONFIG_FILENAME),
-    suite_path: Annotated[
-        Path | None,
-        typer.Option(
-            "--suite",
-            "-s",
-            help=f"Path to the JSONL suite (default: ./{SUITE_FILENAME}).",
-            file_okay=True,
-            dir_okay=False,
-        ),
-    ] = None,
-    suite_name: Annotated[
-        str | None,
-        typer.Option(
-            "--suite-name",
-            help=(
-                "Named suite from evalshift.yaml suites: (e.g. a promoted capture). "
-                "Required once more than one suite is wired."
-            ),
-        ),
-    ] = None,
+    suite_path: SuitePathOption = None,
+    suite_name: SuiteNameOption = None,
+    pairs: PairOption = None,
     resume: Annotated[
         bool,
         typer.Option("--resume", help="Continue the most recent in-progress run."),
@@ -514,10 +463,9 @@ def compare_command(
 ) -> None:
     """Compare two models on one suite: doctor, run, evaluate, analyze, report.
 
-    One invocation compares two models on a single suite. The suite is
-    auto-selected when evalshift.yaml wires exactly one; with several, name it
-    with --suite-name. To cover every suite, loop over them in the shell (or
-    use one CI job per suite).
+    A single configured suite is selected automatically. Use --suite-name
+    to select one suite, or repeat --pair SUITE=SOURCE,TARGET to compare
+    several suites in order, each with its own report.
 
     Formerly named 'all'. That name still works but is no longer advertised.
     """
@@ -533,59 +481,66 @@ def compare_command(
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    try:
-        cfg = load_config(config_path)
-    except ConfigError as exc:
-        console.print(exc.format_rich())
-        raise typer.Exit(code=1) from exc
-
-    source_model = source or cfg.defaults.source_model
-    target_model = target or cfg.defaults.target_model
-    if not source_model or not target_model:
-        console.print(
-            "[red]✗[/red] missing model selection: pass [bold]--from[/bold] / "
-            "[bold]--to[/bold] or set [bold]defaults.source_model[/bold] / "
-            "[bold]defaults.target_model[/bold] in evalshift.yaml.",
-        )
-        raise typer.Exit(code=1)
-
-    # Before ``suite_path`` is rebound to the resolved file: the explicit --suite decides it.
-    selected_suite = selected_suite_name(suite_path=suite_path, suite_name=suite_name, cfg=cfg)
-    try:
-        suite_path = resolve_suite_path(
-            suite_path=suite_path,
-            suite_name=suite_name,
+    cfg, selections = prepare_runs(
+        console=console,
+        config_path=config_path,
+        suite_path=suite_path,
+        suite_name=suite_name,
+        source=source,
+        target=target,
+        pairs=pairs,
+        resume=resume,
+    )
+    gate_failed = False
+    for selection in selections:
+        if pairs:
+            console.print(
+                f"{selection.name}: {selection.source} → {selection.target}", markup=False
+            )
+        passed = _compare_one(
+            selection,
             cfg=cfg,
             config_path=config_path,
+            console=console,
+            runs_base=runs_base,
+            resume=resume,
+            yes=yes,
+            no_cache=no_cache,
+            insights=insights,
+            push=push,
+            open_browser=open_browser,
+            gate_severities=gate_severities,
+            policy_gate=policy_gate,
         )
-    except (UnknownSuiteNameError, AmbiguousSuiteError) as exc:
-        console.print(exc.format_rich())
-        raise typer.Exit(code=1) from exc
-
-    try:
-        suite = load_jsonl(suite_path)
-    except SuiteError as exc:
-        console.print(exc.format_rich())
-        raise typer.Exit(code=1) from exc
-    # Staleness is measured against defaults.source_model (spec §3), as doctor and sync do;
-    # --from only picks what this run calls.
-    freshness = _freshness_lines(cfg, selected_suite, suite_path, cfg.defaults.source_model)
-
-    run_slug = derive_suite_slug(suite_name=suite_name, suite_path=suite_path)
-
-    missing = _missing_keys((source_model, target_model), os.environ)
-    if missing:
-        for model, provider, keys in missing:
-            key_str = " or ".join(keys)
-            console.print(
-                f"[red]✗[/red] missing API key for [bold]{model}[/bold] "
-                f"({provider}); export {key_str}.",
-            )
+        if not passed:
+            gate_failed = True
+    print_star_prompt(console)
+    if gate_failed:
         raise typer.Exit(code=1)
 
-    # The judge and embedding models make calls of their own; check them now,
-    # before the doctor stage and long before the first arm call is paid for.
-    skipped_gaps = preflight_evaluator_keys(console, cfg.evaluators_for(suite_name), os.environ)
+
+def _compare_one(
+    selection: RunSelection,
+    *,
+    cfg: EvalShiftConfig,
+    config_path: Path,
+    console: Console,
+    runs_base: Path,
+    resume: bool,
+    yes: bool,
+    no_cache: bool,
+    insights: bool,
+    push: bool,
+    open_browser: bool,
+    gate_severities: frozenset[str],
+    policy_gate: bool,
+) -> bool:
+    """Run one pipeline. Gate failures let later suites run, operational errors stop the batch."""
+    suite_name, suite_path = selection.name, selection.path
+    suite, run_slug = selection.suite, selection.slug
+    source_model, target_model = selection.source, selection.target
+    skipped_gaps = selection.skipped_gaps
+    freshness = _freshness_lines(cfg, suite_name, suite_path)
 
     rows = [
         StageRow(label="doctor"),
@@ -694,6 +649,7 @@ def compare_command(
                         ),
                     )
                 except (
+                    CheckpointError,
                     PromptParseError,
                     SuiteCompatibilityError,
                     RunAborted,
@@ -831,9 +787,8 @@ def compare_command(
 
     console.print()
     console.print(f"[dim]run   [/dim] [bold cyan]{run_result.run_id}[/bold cyan]")
-    console.print(f"[dim]suite [/dim] {run_slug}")
+    console.print(f"[dim]suite [/dim] {escape(suite_name or run_slug)}")
     console.print(f"[dim]report[/dim] {report_result.html_path}")
-    print_star_prompt(console)
 
     if push:
         try:
@@ -861,17 +816,18 @@ def compare_command(
                 f"[red]✗ gate failed:[/red] {len(offending)} comparison(s) at "
                 f"severity {{{', '.join(sorted(gate_severities))}}}",
             )
-            raise typer.Exit(code=1)
+            return False
 
     if policy_gate:
         if analyze_result.migration_decision is None:
             console.print("[red]✗ policy gate failed:[/red] no migration_policy configured")
-            raise typer.Exit(code=1)
+            return False
         if analyze_result.migration_decision.verdict in {"fail", "conditional_pass"}:
             console.print(
                 f"[red]✗ policy gate failed:[/red] {analyze_result.migration_decision.verdict}",
             )
-            raise typer.Exit(code=1)
+            return False
+    return True
 
 
 __all__ = ["LEGACY_COMMAND_NAME", "compare_command"]

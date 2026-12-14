@@ -34,9 +34,8 @@ from evalshift_cli.config.loader import ConfigError, load_config
 from evalshift_cli.config.models import EvalShiftConfig, PromptDefinition
 from evalshift_cli.models.family import (
     JudgeFamilyOverlap,
-    configured_judge_models,
+    configured_judge_overlaps,
     describe_overlap,
-    judge_family_overlaps,
 )
 from evalshift_cli.parsers.base import PromptParseError, PromptParser, PromptTemplate
 from evalshift_cli.parsers.manual import ManualParser
@@ -152,16 +151,8 @@ def validate(
 
 
 def _judge_family_overlaps(cfg: EvalShiftConfig) -> list[JudgeFamilyOverlap]:
-    """Judges sharing a family with a configured arm; empty when the arms are unset."""
-    source = cfg.defaults.source_model
-    target = cfg.defaults.target_model
-    if source is None or target is None:
-        return []
-    return judge_family_overlaps(
-        judge_models=configured_judge_models(cfg),
-        source_model=source,
-        target_model=target,
-    )
+    """Judges sharing a family with a configured arm, per suite; empty when no pair is set."""
+    return configured_judge_overlaps(cfg) or []
 
 
 __all__ = ["validate"]

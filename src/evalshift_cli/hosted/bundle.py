@@ -27,7 +27,7 @@ from evalshift_cli.cli.commands._suites import derive_suite_slug
 from evalshift_cli.cli.commands.analyze import ANALYSIS_FILENAME
 from evalshift_cli.cli.commands.evaluate import SCORES_FILENAME
 from evalshift_cli.config.loader import ConfigError, load_config
-from evalshift_cli.config.models import EvalShiftConfig, EvaluatorsConfig
+from evalshift_cli.config.models import EvalShiftConfig, EvaluatorsConfig, SuiteModels
 from evalshift_cli.evaluators.base import EvalRecord
 from evalshift_cli.evaluators.trace_invariants import KIND as KIND_INVARIANTS
 from evalshift_cli.hosted.trace_events import from_tool_trace
@@ -118,9 +118,12 @@ def build_bundle(
     analysis_raw = _read_json(run_dir / ANALYSIS_FILENAME)
 
     # Everything downstream describes *this* run, so the evaluator set is the
-    # one that scored it: the suite's own block where it declares one.
+    # one that scored it: the suite's own block where it declares one. The model
+    # pair in the hashed snapshot resolves the same way.
     resolved_evaluators = cfg.evaluators_for(state.suite_name)
-    evaluator_config = _evaluator_config_snapshot(cfg, resolved_evaluators)
+    evaluator_config = _evaluator_config_snapshot(
+        cfg, resolved_evaluators, cfg.models_for(state.suite_name)
+    )
     dataset_snapshot = _dataset_snapshot(suite_path, suite)
     examples = _build_examples(
         suite=suite,
@@ -158,7 +161,7 @@ def build_bundle(
     git = _git_metadata(env or os.environ)
 
     created_at = _format_z(state.started_at)
-    suite_slug = derive_suite_slug(suite_name=suite_name, suite_path=suite_path)
+    suite_slug = derive_suite_slug(suite_name=suite_name or state.suite_name, suite_path=suite_path)
     if not suite_slug:
         # The server requires a suite name. Failing here beats uploading a
         # bundle that finalize will reject.
@@ -258,15 +261,35 @@ def _read_scores(run_dir: Path) -> list[EvalRecord]:
 def _evaluator_config_snapshot(
     cfg: EvalShiftConfig,
     evaluators: EvaluatorsConfig,
+    models: SuiteModels,
 ) -> dict[str, Any]:
-    """Snapshot the config that produced a run, with its resolved evaluators.
+    """Snapshot the config that produced a run, with its resolved evaluators and models.
 
     ``evaluators`` is passed in already resolved rather than read off ``cfg``:
     a run scored under a per-suite block must not be published alongside the
     top-level one it did not use — ``eval_config_hash`` is derived from this
     dict, so two suites of the same project are meant to hash differently.
+
+    ``models`` is the suite's configured pair, resolved the same way. It
+    replaces ``defaults.source_model`` / ``target_model`` in the snapshot rather
+    than adding a key: a suite that sets neither then snapshots exactly what it
+    did before per-suite models existed, so its hash — and its hosted baseline —
+    does not move. The pair is the *configured* one, as ``defaults`` always was;
+    what a run actually called (``--from`` / ``--to`` included) is the manifest's
+    ``source_model`` / ``target_model``.
+
+    Args:
+        cfg: The loaded project config.
+        evaluators: The evaluator set that scored the run.
+        models: The model pair configured for the run's suite.
+
+    Returns:
+        The dict ``eval_config_hash`` is computed over.
     """
     dumped = cfg.model_dump(mode="json")
+    defaults_dumped = dict(dumped["defaults"])
+    defaults_dumped["source_model"] = models.source
+    defaults_dumped["target_model"] = models.target
     evaluators_dumped = evaluators.model_dump(mode="json")
     # Added in 1.3 with an empty default. Hashing the empty list would move
     # ``eval_config_hash`` for every config that never wrote the key and
@@ -276,7 +299,7 @@ def _evaluator_config_snapshot(
     return {
         "version": dumped["version"],
         "prompts": dumped["prompts"],
-        "defaults": dumped["defaults"],
+        "defaults": defaults_dumped,
         "evaluators": evaluators_dumped,
         # Legacy constant. This key used to carry the top-level ``slices:``
         # block, which was removed from evalshift.yaml because nothing ever

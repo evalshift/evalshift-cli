@@ -56,6 +56,7 @@ def suite_freshness(
     max_age: timedelta | None,
     max_cases: int | None,
     source_model: str | None,
+    source_model_key: str,
     now: datetime,
 ) -> SuiteFreshness | None:
     """Read ``suite_dir``'s case files and report what is stale; ``None`` when there are none.
@@ -70,6 +71,11 @@ def suite_freshness(
         max_cases: ``captures.max_cases``; ``None`` turns the over-cap finding off.
         source_model: The model cases should have been recorded on; ``None`` turns the
             model findings off.
+        source_model_key: The config path that supplied ``source_model``
+            (``suites.<name>.source_model`` or ``defaults.source_model``), which the
+            ``no_source_model_case`` finding tells the reader to check. For an inherited
+            model the finding also names the suite's own key, the fix for a suite that
+            runs on another model than the project default.
         now: The instant ages are measured from.
 
     Returns:
@@ -124,12 +130,15 @@ def suite_freshness(
                     )
                 )
         else:
+            own_key = f"suites.{suite}.source_model"
+            check = f"check {source_model_key}"
+            if source_model_key != own_key:
+                check += f", or set {own_key} if this suite runs on a different model"
             findings.append(
                 FreshnessFinding(
                     "no_source_model_case",
                     f"{suite}: no case recorded on {source_model} "
-                    f"(seen: {describe_models(models)}); check defaults.source_model, "
-                    "or record new captures",
+                    f"(seen: {describe_models(models)}); {check}, or record new captures",
                 )
             )
     if max_cases is not None and len(cases) > max_cases:

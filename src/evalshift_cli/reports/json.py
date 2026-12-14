@@ -335,6 +335,7 @@ class ReportData:
     # Every trace rule the target broke, one row per violation, whatever the
     # delta. Empty when no ``trace_invariants`` evaluator scored the run.
     invariant_violations: list[InvariantViolationRow] = field(default_factory=list)
+    suite_name: str | None = None
 
 
 def build_report_payload(
@@ -402,6 +403,7 @@ def build_report_payload(
         source_model=state.models.source,
         target_model=state.models.target,
         suite_path=state.suite_path,
+        suite_name=state.suite_name,
         n_examples=_n_examples(calls),
         n_calls=len(calls),
         cached_calls=cached,
@@ -1302,6 +1304,7 @@ def _to_jsonable(report: ReportData) -> dict[str, Any]:
         "source_model": report.source_model,
         "target_model": report.target_model,
         "suite_path": report.suite_path,
+        "suite_name": report.suite_name,
         "n_examples": report.n_examples,
         "n_calls": report.n_calls,
         "cached_calls": report.cached_calls,

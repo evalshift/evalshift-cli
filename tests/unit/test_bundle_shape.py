@@ -786,6 +786,111 @@ class TestBundleResolvesPerSuiteEvaluators:
         assert manifest["eval_config_hash"] == self._HASH_BEFORE_TRACE_INVARIANTS
 
 
+class TestBundleResolvesPerSuiteModels:
+    """``eval_config_hash`` covers the pair the suite is *configured* with.
+
+    The hash already covers ``defaults.source_model`` / ``target_model`` — editing
+    them makes a run incomparable with its baseline, by design. A pair set on the
+    suite sits outside ``defaults``, so the snapshot resolves it the way it resolves
+    the suite's evaluators; otherwise a PR that changes one suite's target would be
+    paired with a baseline that ran another one.
+    """
+
+    _CONFIG = """
+        version: 1
+        project: acme/model-migration
+        prompts:
+          - id: greet
+            detection: manual
+            content: "Hello {name}"
+            variables: [name]
+        defaults:
+          source_model: gemini-2.5-flash
+          target_model: gemini-2.5-pro
+        evaluators:
+          structural:
+            - type: length
+              min_chars: 1
+        suites:
+          main_chat:
+            path: ./golden.jsonl
+    """
+    _OWN_TARGET = "            target_model: gpt-5.6-luna\n"
+
+    def _bundle(
+        self, project: RunFixture, *, suite_name: str | None, suite_keys: str = ""
+    ) -> dict[str, Any]:
+        from evalshift_cli.runner.checkpoint import read_state, write_state
+
+        project.config.write_text(self._CONFIG.rstrip(" ") + suite_keys, encoding="utf-8")
+        state = read_state(project.run_dir)
+        write_state(project.run_dir, state.model_copy(update={"suite_name": suite_name}))
+        return _load(project.build().path)
+
+    @staticmethod
+    def _defaults(bundle: dict[str, Any]) -> dict[str, Any]:
+        config = bundle["evaluator_config"]
+        assert isinstance(config, dict)
+        defaults = config["defaults"]
+        assert isinstance(defaults, dict)
+        return defaults
+
+    @staticmethod
+    def _hash(bundle: dict[str, Any]) -> str:
+        manifest = bundle["manifest"]
+        assert isinstance(manifest, dict)
+        return str(manifest["eval_config_hash"])
+
+    def test_snapshot_defaults_carry_the_suites_pair(self, run_fixture: RunFixture) -> None:
+        bundle = self._bundle(run_fixture, suite_name="main_chat", suite_keys=self._OWN_TARGET)
+        assert bundle["manifest"]["suite_name"] == "main_chat"
+        defaults = self._defaults(bundle)
+        assert defaults["target_model"] == "gpt-5.6-luna"
+        assert defaults["source_model"] == "gemini-2.5-flash"  # inherited half
+
+    def test_a_suite_pair_moves_the_hash(self, run_fixture: RunFixture) -> None:
+        inherited = self._hash(self._bundle(run_fixture, suite_name="main_chat"))
+        own = self._hash(
+            self._bundle(run_fixture, suite_name="main_chat", suite_keys=self._OWN_TARGET)
+        )
+        assert own != inherited
+
+    def test_a_suite_without_model_keys_hashes_as_the_top_level_does(
+        self, run_fixture: RunFixture
+    ) -> None:
+        named = self._bundle(run_fixture, suite_name="main_chat")
+        raw = self._bundle(run_fixture, suite_name=None)
+        assert self._hash(named) == self._hash(raw)
+        assert self._defaults(named) == self._defaults(raw)
+
+    def test_a_raw_suite_path_run_hashes_the_defaults_pair(self, run_fixture: RunFixture) -> None:
+        bundle = self._bundle(run_fixture, suite_name=None, suite_keys=self._OWN_TARGET)
+        assert self._defaults(bundle)["target_model"] == "gemini-2.5-pro"
+        assert self._hash(bundle) == self._hash(self._bundle(run_fixture, suite_name=None))
+
+    def test_a_suite_key_equal_to_the_default_does_not_move_the_hash(
+        self, run_fixture: RunFixture
+    ) -> None:
+        same = self._bundle(
+            run_fixture,
+            suite_name="main_chat",
+            suite_keys="            target_model: gemini-2.5-pro\n",
+        )
+        assert self._hash(same) == self._hash(self._bundle(run_fixture, suite_name="main_chat"))
+
+    def test_the_manifest_pair_is_still_the_runs_own(self, run_fixture: RunFixture) -> None:
+        """The manifest names what the run *called*; only the hash follows the config."""
+        before = self._bundle(run_fixture, suite_name="main_chat")["manifest"]
+        after = self._bundle(run_fixture, suite_name="main_chat", suite_keys=self._OWN_TARGET)[
+            "manifest"
+        ]
+        assert isinstance(before, dict) and isinstance(after, dict)
+        assert (after["source_model"], after["target_model"]) == (
+            before["source_model"],
+            before["target_model"],
+        )
+
+
 class TestBundleShipsNoSuiteContent:
     """Suite content stays local; only content hashes go on the wire.
 

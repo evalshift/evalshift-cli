@@ -161,7 +161,8 @@ captures:
 ```
 
 `evalshift init` scaffolds the two limits. With them set, `sync` keeps each suite a capped,
-route-balanced sample of recent captures on `defaults.source_model`, and replaces stale cases as
+route-balanced sample of recent captures on the suite's source model (`defaults.source_model`,
+unless the suite [sets its own](configuration.md#per-suite-models)), and replaces stale cases as
 fresh captures arrive (see [Bounded suites](configuration.md#bounded-suites)).
 
 ```bash
