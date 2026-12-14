@@ -161,7 +161,7 @@ def build_bundle(
     git = _git_metadata(env or os.environ)
 
     created_at = _format_z(state.started_at)
-    suite_slug = derive_suite_slug(suite_name=suite_name, suite_path=suite_path)
+    suite_slug = derive_suite_slug(suite_name=suite_name or state.suite_name, suite_path=suite_path)
     if not suite_slug:
         # The server requires a suite name. Failing here beats uploading a
         # bundle that finalize will reject.

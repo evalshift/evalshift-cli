@@ -284,6 +284,13 @@ class TestValidateResume:
 
 
 class TestFindLatestInProgress:
+    def test_orders_same_day_runs_by_start_time_instead_of_suite_name(self, tmp_path: Path) -> None:
+        older = tmp_path / "r_20260601_zulu_aaaaaa"
+        newer = tmp_path / "r_20260601_alpha_bbbbbb"
+        write_state(older, _state(older.name, started_at=datetime(2026, 6, 1, 10, tzinfo=UTC)))
+        write_state(newer, _state(newer.name, started_at=datetime(2026, 6, 1, 12, tzinfo=UTC)))
+        assert find_latest_in_progress(tmp_path) == newer
+
     def test_returns_none_when_no_runs(self, tmp_path: Path) -> None:
         assert find_latest_in_progress(tmp_path / "runs") is None
 

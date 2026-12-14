@@ -96,7 +96,7 @@ class TestSelectedSuiteName:
 
     def test_explicit_suite_path_names_no_suite(self) -> None:
         cfg = _config(suites={"only": {"path": "a.jsonl"}})
-        assert self._name(cfg, suite_path=Path("a.jsonl"), suite_name="only") is None
+        assert self._name(cfg, suite_path=Path("a.jsonl")) is None
 
     def test_suite_name_is_returned_as_given(self) -> None:
         cfg = _config(suites={"a": {"path": "a.jsonl"}, "b": {"path": "b.jsonl"}})

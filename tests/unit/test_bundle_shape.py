@@ -843,6 +843,7 @@ class TestBundleResolvesPerSuiteModels:
 
     def test_snapshot_defaults_carry_the_suites_pair(self, run_fixture: RunFixture) -> None:
         bundle = self._bundle(run_fixture, suite_name="main_chat", suite_keys=self._OWN_TARGET)
+        assert bundle["manifest"]["suite_name"] == "main_chat"
         defaults = self._defaults(bundle)
         assert defaults["target_model"] == "gpt-5.6-luna"
         assert defaults["source_model"] == "gemini-2.5-flash"  # inherited half

@@ -122,7 +122,7 @@ evalshift capture sync
 evalshift compare --suite-name <suite> --to <candidate-model>
 ```
 
-`evalshift compare` drives the full pipeline — `doctor → run → evaluate → analyze → report` — over one suite under one live progress display, then writes `report.html` (add `--open` to open it in your browser): a single-file, offline-capable HTML report with per-prompt/per-slice comparisons, severity badges, effect sizes with 95% CIs, and a migration-policy verdict panel. `run`/`compare` estimate worst-case cost up front and prompt for confirmation above $10 (skip with `--yes`).
+`evalshift compare` drives the full pipeline — `doctor → run → evaluate → analyze → report` — for each selected suite under a live progress display, then writes `report.html` (add `--open` to open it in your browser): a single-file, offline-capable HTML report with per-prompt/per-slice comparisons, severity badges, effect sizes with 95% CIs, and a migration-policy verdict panel. `run`/`compare` estimate worst-case cost up front and prompt for confirmation above $10 (skip with `--yes`).
 
 See [Project setup](#project-setup) and [Capturing from production](#capturing-from-production). No captures to work from? Write `golden.jsonl` by hand — see [The golden suite](#the-golden-suite).
 
@@ -227,7 +227,7 @@ init          →   doctor   →   run          →   evaluate       →   analy
 - **`evaluate`** scores each (source, target) pair with the configured evaluators, one `EvalRecord` per pair × evaluator. Scoring runs under the same `defaults.concurrency` semaphore as `run`, and the embedding/judge calls it makes go through the same response cache.
 - **`analyze`** runs paired statistics per `(prompt, evaluator, slice)`, applies Benjamini–Hochberg FDR correction, classifies severities, and — when a `migration_policy` is configured — computes a pass/fail verdict.
 - **`report`** renders the single-file HTML report (no external assets; works offline and attaches cleanly to a PR or email), and writes the machine-written [run insights](#run-insights) narrative unless `--no-insights` is passed. The page opens on a verdict / advisory-signal / economics panel row and a six-cell run strip (examples, calls, failed-or-truncated, spend, latency Δ, mean score Δ), then the executive summary (one row per prompt, drawn from blocking evaluators — advisory ones only on a prompt nothing else scored; the strip's mean score Δ averages those rows), the narrative, the **Trace rules broken** panel when the target broke a hand-written trace rule, one section per prompt, and the methodology. Every figure on it is derived from the run's own artefacts; the deltas in the header are the run-level rollup of the per-prompt economics. **Top regressions** lists every example that regressed, worst first, as one collapsed card per example that names each evaluator that dropped it — expand one for each evaluator's finding, then the trace diff, the tool diffs and the conversation context, shown once. It shows at most 50 cards per prompt and says so when it cuts; the per-example breakdown lists every example. A drop inside an evaluator's own threshold (`semantic`'s `min_similarity`) is tested as no change, so it is not a regression: those examples sit in a closed line under the cards, and their cards say "Within threshold" in a neutral tone. The per-example breakdown applies the same rule: only a regressed example's row is tinted, it quotes its worst drop beyond a threshold, and a forgiven drop shows muted. It and the **Trace rules broken** table show their first 10 rows and fold the rest under a "Show N more" label (no script; a printed report shows every row). The report is dark-only.
-- **`compare`** chains everything end to end over one suite and adds `--gate`, `--policy-gate`, `--push`, `--open`. Warnings raised while the pipeline runs (LiteLLM deprecation notices, insights-retry notes) are deferred and printed as one `⚠` section directly under the pipeline block — also when a stage fails, since a held-back warning may explain the failure. Errors are never deferred. With `captures.max_age` or `captures.max_cases` set, `compare` prints doctor's `suite freshness` findings for the suite it runs (named with `--suite-name` or auto-selected; not for `--suite <path>`) as `⚠` lines above the verdict, so a CI log shows a stale suite.
+- **`compare`** chains everything end to end for each selected suite and adds `--gate`, `--policy-gate`, `--push`, `--open`. Warnings raised while the pipeline runs (LiteLLM deprecation notices, insights-retry notes) are deferred and printed as one `⚠` section directly under the pipeline block — also when a stage fails, since a held-back warning may explain the failure. Errors are never deferred. With `captures.max_age` or `captures.max_cases` set, `compare` prints doctor's `suite freshness` findings for the suite it runs (named with `--suite-name`, selected by `--pair` or auto-selected; not for `--suite <path>`) as `⚠` lines above the verdict, so a CI log shows a stale suite.
 
 ### Artefacts
 
@@ -248,7 +248,7 @@ Run ids look like `r_20260722_golden_a1b2c3` (`r_<date>_<suite-slug>_<hex>`). Un
 
 ### Checkpointing and resume
 
-`state.json` records a `config_hash` (SHA-256 over the canonicalised config plus the suite path). `run --resume` picks up the most recent in-progress run, verifies the hash still matches (aborts if the config or the suite **path** changed — suite *contents* are not hashed, so start a fresh run after editing examples), and skips every `(prompt, example, role, sample)` already present in `raw.jsonl`. Calls that errored are counted as done — they are not retried automatically.
+`run --resume` and `compare --resume` select the in-progress run with the latest `started_at`. They check the `config_hash` (SHA-256 over the canonicalised config plus suite path), suite name and canonical source and target IDs against `state.json` before making calls. Repeat any model overrides. To resume a batch, give only the interrupted suite's `--pair`, then launch the remaining suites separately. Start fresh after editing examples because the hash excludes suite contents. The CLI skips every `(prompt, example, role, sample)` already present in `raw.jsonl`, including calls that errored.
 
 ### Response cache
 
@@ -258,7 +258,7 @@ The cache covers the evaluate stage too: `semantic` embeddings are keyed by `(em
 
 ### Run retention
 
-Run history is pruned automatically after every completed `run`/`compare`, per suite: keep the newest `retention.max_runs_per_suite` (default 20), optionally evict runs older than `retention.run_ttl_days`. In-progress runs and the run just finished are never pruned. `EVALSHIFT_MAX_RUNS` overrides the count; `evalshift runs clean` prunes on demand with `--keep` / `--older-than` / `--suite` / `--dry-run`.
+Run history is pruned automatically after every completed `run`/`compare`, per suite: keep the newest `retention.max_runs_per_suite` (default 20), optionally evict runs older than `retention.run_ttl_days`. Different suite names that share a run ID slug have separate counts. In-progress runs and the run just finished are never pruned. `EVALSHIFT_MAX_RUNS` overrides the count; `evalshift runs clean` prunes on demand with `--keep` / `--older-than` / `--suite` / `--dry-run`.
 
 ---
 
@@ -373,7 +373,7 @@ Delete the block; a run reports the same slices without it. Hosted baselines are
 | `concurrency` | `10` (1–64) | Max in-flight model calls, during both `run` and `evaluate` |
 | `cache` | `true` | Use the SQLite response cache |
 | `max_cost_usd` | `50.0` | Soft ceiling reserved for future enforcement — not yet enforced at run time. The pre-flight cost prompt currently triggers above $10 (skip with `--yes`) |
-| `max_tokens` | `4096` | Completion cap per call (per-prompt `prompts[].max_tokens` overrides). Truncated calls are excluded from the regression statistics |
+| `max_tokens` | `4096` | Completion cap per call (per-prompt `prompts[].max_tokens` overrides). If a model requires `max_completion_tokens`, EvalShift retries with the same cap under that name. Truncated calls are excluded from the regression statistics |
 | `samples_per_example` | `1` (1–20) | Repeats each (prompt, example) this many times per model. Each sample pair is scored on its own; `scores.jsonl` keeps one row per example holding the mean over samples, with the per-sample scores and `delta_variance` under `metadata.samples`. Paired tests run over examples, so `n` is unchanged. Cost and calls multiply by it; the cache keys on the sample index so every sample is a live call |
 
 ### Slices
@@ -415,7 +415,7 @@ suites:
 # <<< evalshift suites <<<
 ```
 
-Resolution is **family-level replacement**, applied by one method (`EvalShiftConfig.evaluators_for`) that `evaluate`, the report and the hosted bundle all route through, so the scored set and the reported set cannot drift apart. A family the suite does not mention is inherited from the top level; a family it mentions replaces the top-level one wholesale (no deep merge, no per-name merge); a family written as `[]` or `null` **removes** what would have been inherited — absent and `null` are different instructions. A run launched with a raw `--suite <path>`, or with a `--suite-name` that has no entry, resolves to the top-level block, so nothing that predates per-suite evaluators changes behaviour.
+Resolution is **family-level replacement**, applied by one method (`EvalShiftConfig.evaluators_for`) that `evaluate`, the report and the hosted bundle all route through, so the scored set and the reported set cannot drift apart. A family the suite does not mention is inherited from the top level; a family it mentions replaces the top-level one wholesale (no deep merge, no per-name merge); a family written as `[]` or `null` **removes** what would have been inherited — absent and `null` are different instructions. A raw `--suite <path>` resolves to the top-level block.
 
 Derivation, on every `capture sync`: no row offered a toolset → **no block** (`structural` is never derived — nothing in a capture says what shape an answer must have); any row offered a toolset → `tool_selection` (`conformance: expected` + `divergence: set`); any row recorded call arguments → `tool_arguments` (`against: expected`, no `strategies:` — the default `auto` already grades free text by meaning). Generated names are stable by contract (`routing`, `routing_args`) because reports key on evaluator names across runs. Sync regenerates only the suites it just promoted and carries the rest of the region forward verbatim; `managed: false` on an entry freezes it, and sync prints the block it would have written instead. Two hand edits survive regeneration, both copied verbatim into the entry sync rewrites because no capture can derive them: a managed entry's `evaluators.trace_invariants` block (a team's rules) and its `source_model` / `target_model` keys ([Per-suite models](#per-suite-models)). The marker comment still says hand edits inside the region are overwritten — its text is matched exactly to find the region, so it cannot change — and these are the documented exceptions to it.
 
@@ -439,11 +439,25 @@ suites:
     target_model: gpt-5.6-luna     # what it is migrating to
 ```
 
-Each key inherits on its own (absent or `null` → the `defaults` value; an empty string is an error), through one method (`EvalShiftConfig.models_for`) that `run`, `compare`, `capture sync`, `doctor`, `validate` and the hosted bundle all route through. Precedence for a run: `--from` / `--to`, then the suite's key, then `defaults`. The pair is selected by `--suite-name`, the same rule as per-suite evaluators: a run that does not pass it — a raw `--suite <path>`, or the one wired suite picked up automatically — uses the `defaults` pair, so pass `--suite-name` to a suite that has its own (the GitHub Action always does). There is no way to mark a suite as not migrating: one that sets only `source_model` is still compared with `defaults.target_model`.
+`EvalShiftConfig.models_for` resolves source and target independently. Each CLI override (`--from` or `--to`) takes priority over the suite's value, which takes priority over `defaults`. An absent or `null` key inherits its default. An empty string is an error. Setting only `source_model` still uses `defaults.target_model`. A sole configured suite is selected automatically with the same models and evaluators as `--suite-name`. A raw `--suite <path>` uses project defaults.
+
+To try several migrations without editing `evalshift.yaml`, give each existing suite name one `--pair SUITE=SOURCE,TARGET`. Both `run` and `compare` accept this syntax.
+
+```bash
+evalshift compare \
+  --pair router=gpt-4o-mini,gpt-4o \
+  --pair support=gemini-2.5-flash,gemini-2.5-pro
+```
+
+Use `--pair` separately from `--suite`, `--suite-name`, `--from` and `--to`. The CLI checks names, JSONL files and required API keys before starting, then runs the suites in order. Cost prompts apply per suite. Each suite gets its own run ID, and `compare` produces a separate report for each. The report and hosted manifest use the recorded suite name and actual model IDs. Overrides leave capture freshness and the hosted configuration hash unchanged.
 
 The suite's `source_model` is also what [bounded suites](#capturing-from-production) measure its captures and cases against, and what the `doctor` / `compare` freshness findings name. `capture sync` never writes either key and keeps one you wrote, as long as the region stays valid YAML. In a hosted bundle, `eval_config_hash` covers the suite's configured pair: a suite that sets neither key hashes exactly as before, and one whose key differs from `defaults` starts a new baseline lineage, as editing `defaults` always has.
 
 ### Model ids
+
+If OpenAI rejects function tools with reasoning on Chat Completions and requests
+the Responses API, EvalShift retries the tool call through that API. It keeps
+the original model ID in the results and leaves reasoning enabled.
 
 Model resolution is deliberately permissive: a small built-in registry maps aliases to canonical `provider/model` ids, and anything unknown is passed through with provider inferred from the prefix (`gemini-*` → Google, `claude-*` → Anthropic, `gpt-*`/`o1-*`/`o3-*`/`text-embedding-*` → OpenAI, `deepseek-*` → DeepSeek). LiteLLM is the call-time authority — **any model LiteLLM supports works**; the registry never gates. Before a live run the CLI checks that the inferred provider's API key env var is set — for both arms and for every judge and embedding model (see [Missing judge or embedding keys](#missing-judge-or-embedding-keys)).
 
@@ -936,7 +950,7 @@ Without `--ci`, warns after writing when an existing workflow under `.github/wor
 **`evalshift doctor`** — environment/config check. Exit 1 only on an invalid existing config or a blocking `semantic` / `llm_judge` model with no API key. Row 2, `evalshift-sdk`, confirms `import evalshift` is the SDK (`warn` when missing or shadowed, never a failure). Reports the toolset each configured suite carries and flags a suite whose examples carry more than one distinct toolset. The suite-side checks cover every suite in the config's `suites:` block, falling back to `./golden.jsonl` when none are wired. Adds a `ci pin` row when a workflow uses the GitHub Action (`warn` on pin drift, never a failure) and a `judge family` row when an `llm_judge` judge shares a provider with a configured arm — the `defaults` pair, or a suite's own (`warn`, never a failure). Adds a `captures.store` row when the config names a store (`warn` naming the package to install when the client library is missing, `warn` when the bucket cannot be listed), and an `evaluator keys` row when the config has a `semantic` or `llm_judge` evaluator (`fail` for a blocking one whose model has no key, `warn` for an advisory one, `ok` otherwise; top-level block and every named suite). Adds a `captures limits` row (`warn`) when `captures.store` is set without `captures.max_cases`, and, with either capture limit set, a `suite freshness` row per `source: captured` suite (`ok`, or `warn` per finding; never a failure).
 
 **`evalshift run`** — paired evaluation run (costs money — calls real models).
-`-f/--from <model>` · `-t/--to <model>` · `-c/--config` · `-s/--suite <file>` · `--suite-name <name>` · `--resume` · `-y/--yes` · `--no-cache` (send every call live; fresh responses replace the cached ones — see [Response cache](#response-cache))
+`-f/--from <model>` · `-t/--to <model>` · `-c/--config` · `-s/--suite <file>` · `--suite-name <name>` · `--pair SUITE=SOURCE,TARGET` (repeatable) · `--resume` · `-y/--yes` · `--no-cache` (send every call live; fresh responses replace the cached ones — see [Response cache](#response-cache))
 Prints a `⚠` line under the summary when any calls were replayed from the cache.
 
 **`evalshift evaluate <run-id>`** — score all pairs → `scores.jsonl`. `-c/--config`
@@ -948,11 +962,13 @@ Prints a red doctor-style **broken eval harness** row when the *source* model fa
 **`evalshift report <run-id>`** — render `report.html` + `report.json`. `-c/--config` · `--open` · `--insights/--no-insights` (default on; one extra LLM call — see [Run insights](#run-insights))
 On an interactive terminal, `report` and `compare` end with one line asking for a GitHub star, with the repo link. It is not printed when output is piped or captured (CI, the GitHub Action), so logs and step summaries never carry it.
 
-**`evalshift compare`** — full pipeline under one live display: two models, **one** suite. It takes a single `--suite-name`/`--suite`, auto-selects when exactly one suite is wired, and prints a ready-to-run command per suite when several are. It does not run every suite — loop over the names, or use one CI job per suite. Formerly `all`; that name is hidden but still works, since scaffolded `EVALSHIFT.md` files reference it.
+**`evalshift compare`** runs the full pipeline for each selected suite. Select one by name or path, let the CLI select the sole configured suite, or repeat [`--pair`](#per-suite-models). `--push` and `--open` apply per report. A failed gate lets later suites run and returns exit 1 at the end. A pipeline error stops the batch. The hidden alias `all` still works.
 All `run` flags, plus `--gate` · `--policy-gate` · `--open` · `--push` · `--insights/--no-insights`
 With a capture limit set, prints the `suite freshness` findings for a named or auto-selected `source: captured` suite as `⚠` lines above the verdict. When any run-stage calls were replayed from the cache, prints the replay `⚠` line above the verdict too.
 
 ### Hosted
+
+`--suite` and `--suite-name` are mutually exclusive on `run`, `compare`, `bundle` and `push`.
 
 **`evalshift login`** — `--token es_...` · `--host <url>` · `--no-browser` · `--timeout <s>` (default 900)
 **`evalshift logout`** — remove stored credentials.
@@ -1052,7 +1068,7 @@ The environment has LiteLLM 1.106.0 or later. From that release, every completio
 
 ### `--resume` aborts with a config-hash mismatch
 
-Resume requires the config and the suite path to match the original run — a changed config would corrupt the pairing. Start a fresh run. Upgrading the CLI counts as a config change when the release added config fields (they join the hashed canonical dump), so an older CLI's in-progress run cannot be resumed after upgrading. The suite's *contents* are not part of the hash, so an edited suite at the same path resumes without this error; start a fresh run after editing examples.
+Resume requires matching config, suite path, suite name and canonical model IDs. Repeat the original selection or start a fresh run. Upgrading the CLI counts as a config change when the release added config fields (they join the hashed canonical dump), so an older CLI's in-progress run cannot be resumed after upgrading. The suite's *contents* are not part of the hash, so an edited suite at the same path resumes without this error; start a fresh run after editing examples.
 
 ### Everything comes back severity `none`
 

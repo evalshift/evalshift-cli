@@ -167,12 +167,16 @@ instrument the agent? A hand-written `golden.jsonl` works just as well — see
 
 ### Driving the pipeline
 
-`evalshift compare` drives the full five-stage pipeline — two models on one
-suite per invocation — under a single
-Rich Live region — stacked status rows, an inline progress bar for
-the run stage, and a final verdict block that tells you whether the
-candidate is significantly better, regressed, or showed no
-significant change.
+`evalshift compare` runs the five-stage pipeline and reports whether the
+candidate improved, regressed, or showed no significant change.
+To compare different models on several named suites without editing
+`evalshift.yaml`, give each suite a pair. Each gets its own run and report.
+
+```bash
+evalshift compare \
+  --pair router=gpt-4o-mini,gpt-4o \
+  --pair support=gemini-2.5-flash,gemini-2.5-pro
+```
 
 If you want to drive each stage by hand (useful in CI, or when
 re-running just one stage after fixing config):

@@ -983,6 +983,126 @@ class TestPerSuiteModels:
         assert result.exit_code == 0, result.output
         assert self._pair(tmp_path) == ("gemini-2.5-pro", "gemini-2.5-flash")
 
+    @pytest.mark.parametrize("command", ["run", "compare", "all"])
+    def test_pairs_run_independently_without_editing_yaml(
+        self, command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch, default_target=False)
+        config = tmp_path / "evalshift.yaml"
+        before = config.read_bytes()
+        args = [
+            command,
+            "--yes",
+            "--pair",
+            "swapped=gemini-2.5-flash,gemini-2.5-pro",
+            "--pair",
+            "plain=gemini-2.5-pro,gemini-2.5-flash",
+        ]
+        if command != "run":
+            args.append("--no-insights")
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert config.read_bytes() == before
+        states = list((tmp_path / ".evalshift" / "runs").glob("*/state.json"))
+        assert len(states) == 2
+        expected = {
+            "swapped": {"source": "gemini/gemini-2.5-flash", "target": "gemini/gemini-2.5-pro"},
+            "plain": {"source": "gemini/gemini-2.5-pro", "target": "gemini/gemini-2.5-flash"},
+        }
+        for path in states:
+            state = json.loads(path.read_bytes())
+            models = expected.pop(state["suite_name"])
+            assert state["models"] == models
+            calls = [
+                json.loads(row) for row in path.with_name("raw.jsonl").read_text().splitlines()
+            ]
+            assert {call["role"]: call["model_id"] for call in calls} == models
+            if command != "run":
+                html = path.with_name("report.html").read_text()
+                assert f"suite {state['suite_name']}</span>" in html
+                report = json.loads(path.with_name("report.json").read_bytes())
+                assert report["suite_name"] == state["suite_name"]
+                assert report["source_model"] == models["source"]
+                assert report["target_model"] == models["target"]
+
+    def test_unknown_pair_names_the_bad_suite_without_suggesting_conflicting_selectors(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch)
+        args = ["compare", "--pair", "typo=gemini-2.5-flash,gemini-2.5-pro"]
+        monkeypatch.setattr("sys.argv", ["evalshift", *args])
+        result = runner.invoke(app, args)
+        assert result.exit_code != 0
+        assert "typo" in result.output and "swapped" in result.output
+        assert "--suite-name" not in result.output
+
+    def test_pair_gate_failure_still_reports_later_suites(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch)
+        result = runner.invoke(
+            app,
+            [
+                "compare",
+                "--yes",
+                "--no-insights",
+                "--policy-gate",
+                "--pair",
+                "plain=gemini-2.5-flash,gemini-2.5-pro",
+                "--pair",
+                "swapped=gemini-2.5-pro,gemini-2.5-flash",
+            ],
+        )
+        assert result.exit_code == 1
+        assert result.output.count("policy gate failed") == 2
+        assert len(list((tmp_path / ".evalshift" / "runs").glob("*/report.html"))) == 2
+
+    @pytest.mark.parametrize(
+        ("extra", "message"),
+        [
+            (["--pair", "plain=gemini-2.5-pro,"], "SUITE=SOURCE,TARGET"),
+            (["--pair", "swapped=a,b"], "duplicate"),
+            (["--pair", "missing=a,b"], "missing"),
+            (["--pair", "plain=gpt-4o,gpt-4o-mini"], "OPENAI_API_KEY"),
+            (["--pair", "plain=a,b", "--resume"], "--resume"),
+            (["--from", "a"], "--from"),
+            (["--to", "b"], "--to"),
+            (["--suite-name", "plain"], "--suite-name"),
+            (["--suite", "golden.jsonl"], "--suite"),
+        ],
+    )
+    def test_bad_pair_options_fail_before_the_first_run(
+        self, extra: list[str], message: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        result = runner.invoke(
+            app, ["compare", "--yes", "--pair", "swapped=gemini-2.5-pro,gemini-2.5-flash", *extra]
+        )
+        assert result.exit_code != 0
+        assert message in " ".join(result.output.split())
+        assert not (tmp_path / ".evalshift" / "runs").exists()
+
+    @pytest.mark.parametrize("command", ["run", "compare"])
+    def test_repeated_single_options_do_not_silently_run_the_last_suite(
+        self, command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch)
+        result = runner.invoke(
+            app,
+            [
+                command,
+                "--yes",
+                "--suite-name",
+                "plain",
+                "--suite-name",
+                "swapped",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "--pair" in result.output
+        assert not (tmp_path / ".evalshift" / "runs").exists()
+
     def test_a_named_suite_without_a_pair_runs_on_the_defaults(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -1047,16 +1167,21 @@ class TestPerSuiteModels:
         assert result.exit_code == 1
         flat = " ".join(result.output.split())
         assert "suites.tpyo" not in flat
-        assert "set defaults.source_model / defaults.target_model" in flat
+        assert "unknown --suite-name" in flat
 
-    def test_a_bare_compare_still_resolves_like_no_suite_was_named(
+    @pytest.mark.parametrize("command", ["run", "compare"])
+    def test_multi_suite_without_default_pair_asks_which_suite_to_run(
+        self, command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch, default_target=False)
+        result = runner.invoke(app, [command, "--yes"])
+        assert result.exit_code == 1
+        assert "--suite-name swapped" in result.output
+        assert "--suite-name plain" in result.output
+
+    def test_a_bare_compare_uses_the_only_suites_models_and_evaluators(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """ES-94, as pinned for ``run``: the auto-selected suite is not treated as named.
-
-        Pair, evaluators and recorded name must agree, so until that ticket
-        lands a bare compare on a one-suite project runs the ``defaults`` pair.
-        """
         _scaffold(tmp_path)
         config_path = tmp_path / "evalshift.yaml"
         config_path.write_text(
@@ -1065,7 +1190,9 @@ class TestPerSuiteModels:
             + "        suites:\n"
             + "          swapped:\n            source: jsonl\n            path: golden.jsonl\n"
             + "            source_model: gemini-2.5-pro\n"
-            + "            target_model: gemini-2.5-flash\n",
+            + "            target_model: gemini-2.5-flash\n"
+            + "            evaluators:\n              structural:\n"
+            + "                - {type: regex, pattern: 'polite'}\n",
             encoding="utf-8",
         )
         _patch_client(monkeypatch)
@@ -1074,9 +1201,86 @@ class TestPerSuiteModels:
         result = runner.invoke(app, ["compare", "--yes"])
 
         assert result.exit_code == 0, result.output
-        assert self._pair(tmp_path) == ("gemini-2.5-flash", "gemini-2.5-pro")
+        assert self._pair(tmp_path) == ("gemini-2.5-pro", "gemini-2.5-flash")
         [state_path] = (tmp_path / ".evalshift" / "runs").glob("*/state.json")
-        assert json.loads(state_path.read_text(encoding="utf-8"))["suite_name"] is None
+        assert json.loads(state_path.read_text(encoding="utf-8"))["suite_name"] == "swapped"
+        assert "suite swapped" in " ".join(result.output.split())
+        scores = state_path.with_name("scores.jsonl").read_text().splitlines()
+        assert {json.loads(row)["evaluator_name"] for row in scores} == {"structural.regex"}
+
+    @pytest.mark.parametrize("command", ["run", "compare", "bundle", "push"])
+    def test_conflicting_suite_selectors_are_rejected(
+        self, command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch)
+        args = ["r_missing"] if command in {"bundle", "push"} else ["--yes"]
+        result = runner.invoke(
+            app, [command, *args, "--suite-name", "swapped", "--suite", "golden.jsonl"]
+        )
+        assert result.exit_code != 0
+        assert "--suite and --suite-name" in " ".join(result.output.split())
+        assert not (tmp_path / ".evalshift" / "runs").exists()
+
+    @pytest.mark.parametrize("command", ["run", "compare"])
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            ["--suite-name", "plain", "--from", "gemini-2.5-pro"],
+            ["--suite-name", "plain", "--to", "gemini-2.5-flash"],
+            # Same JSONL and effective models, different suite identity.
+            ["--suite-name", "swapped", "--from", "gemini-2.5-flash", "--to", "gemini-2.5-pro"],
+        ],
+    )
+    def test_resume_rejects_changed_models_or_suite_before_dispatch(
+        self, command: str, changes: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from evalshift_cli.runner.orchestrator import RunAborted
+
+        self._project(tmp_path, monkeypatch)
+
+        async def interrupt(**kwargs: Any) -> None:
+            raise RunAborted("simulated interruption")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("evalshift_cli.runner.orchestrator._process_work", interrupt)
+            first = runner.invoke(app, [command, "--yes", "--suite-name", "plain"])
+        assert "simulated interruption" in first.output
+        [state] = (tmp_path / ".evalshift" / "runs").glob("*/state.json")
+        before = state.read_bytes()
+        result = runner.invoke(app, [command, "--resume", *changes])
+        assert result.exit_code == 1
+        assert "resume aborted" in result.output
+        assert state.read_bytes() == before
+        assert not state.with_name("raw.jsonl").exists()
+
+    def test_resume_accepts_one_matching_pair_with_canonical_ids(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from evalshift_cli.runner.orchestrator import RunAborted
+
+        self._project(tmp_path, monkeypatch)
+
+        async def interrupt(**kwargs: Any) -> None:
+            raise RunAborted("simulated interruption")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("evalshift_cli.runner.orchestrator._process_work", interrupt)
+            first = runner.invoke(app, ["run", "--pair", "plain=gemini-2.5-pro,gemini-2.5-flash"])
+        assert "simulated interruption" in first.output
+        [path] = (tmp_path / ".evalshift" / "runs").glob("*/state.json")
+        result = runner.invoke(
+            app,
+            [
+                "compare",
+                "--resume",
+                "--no-insights",
+                "--pair",
+                "plain=gemini/gemini-2.5-pro,gemini/gemini-2.5-flash",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(path.read_bytes())["status"] == "completed"
+        assert path.with_name("report.html").is_file()
 
 
 class TestFamilySummarySkipped:

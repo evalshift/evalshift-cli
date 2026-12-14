@@ -82,8 +82,8 @@ capture-first is recommended because the suite is only worth the examples in it.
 ## Pipeline and artifacts
 
 Stages: init (scaffold) -> doctor (checks) -> run -> evaluate -> analyze -> report.
-`evalshift compare` chains doctor..report over ONE suite (never every suite; with >1 suite
-wired it errors and asks for --suite-name). Formerly `all`: hidden alias, still works.
+`evalshift compare` chains doctor..report for each selected suite. Select one with
+--suite-name or repeat --pair SUITE=SOURCE,TARGET. Formerly `all`, a hidden alias.
 Each stage writes one artifact under .evalshift/runs/<run-id>/ and is independently
 re-runnable. Run id: r_<YYYYMMDD>_<suite-slug>_<hex>.
 Warnings raised mid-pipeline (LiteLLM deprecations, insights retries) are deferred and printed
@@ -125,8 +125,10 @@ the cached ones), so the next ordinary run replays the new answers; evaluate-sta
 cache unaffected. defaults.cache: false disables (no reads, no writes); `evalshift cache clear`
 wipes this project's cache. 1.6.2 and earlier used one machine-wide ~/.evalshift/cache.db; nothing
 reads it now, `cache clear` mentions it when present (never deletes it).
-Resume: `run --resume` continues newest in_progress run; requires config_hash match (canonical
-config + suite PATH; suite contents are NOT hashed, so start fresh after editing examples),
+Resume: run/compare --resume continues the in_progress run with latest started_at. Requires
+matching suite name, canonical source and target IDs and config_hash (canonical config +
+suite PATH, excluding contents, so start fresh after editing examples). Repeat any overrides.
+For batches resume just the interrupted --pair and run remaining suites separately. Resume
 skips (prompt_id, example_id, role, sample_index) keys already in raw.jsonl; errored calls
 count as done and are NOT retried.
 Repeated sampling: defaults.samples_per_example (default 1, max 20) sends every (prompt, example)
@@ -138,7 +140,8 @@ per-sample lists + population delta_variance under metadata.samples, explanation
 "N samples per example" pill; example rows show sample 0. Cost estimate x N.
 Retention: after each completed run, per-suite pruning keeps newest retention.max_runs_per_suite
 (default 20; 0 disables) and evicts runs older than run_ttl_days (default off). Never prunes
-in-progress or just-finished runs. EVALSHIFT_MAX_RUNS overrides; `evalshift runs clean` on demand.
+in-progress or just-finished runs. Distinct names sharing an ID slug have separate counts.
+EVALSHIFT_MAX_RUNS overrides the count. Use `evalshift runs clean` on demand.
 Cost guards: pre-flight worst-case estimate (assumes registry default_max_tokens, 4096,
 per completion); > $10 -> confirmation prompt (skip: --yes or EVALSHIFT_NONINTERACTIVE).
 defaults.max_cost_usd (default 50.0) is a soft ceiling reserved for future enforcement —
@@ -244,14 +247,21 @@ evalshift doctor
   Measured against the SUITE'S source model (suites.<name>.source_model, else
   defaults.source_model), models matched on bare names (see capture sync).
 evalshift run [-f/--from MODEL] [-t/--to MODEL] [-c CONFIG] [-s/--suite FILE]
-    [--suite-name NAME] [--resume] [-y/--yes] [--no-cache]
+    [--suite-name NAME] [--pair SUITE=SOURCE,TARGET ...] [--resume] [-y/--yes] [--no-cache]
   Paired run over (prompt x example x {source,target}). Pair precedence: --from/--to >
-  suites.<--suite-name>.source_model/target_model > defaults.source_model/target_model, each
-  side on its own. The suite's keys apply ONLY when --suite-name is passed: a raw --suite
-  <path>, or the single wired suite picked up automatically, runs the defaults pair.
+  suites.<name>.source_model/target_model > defaults.source_model/target_model, each
+  side on its own. Auto-selection of the single configured suite is equivalent to --suite-name
+  for models and evaluators. A raw --suite <path> uses project defaults. --suite and
+  --suite-name are mutually exclusive on run, compare, bundle and push.
+  Repeat --pair SUITE=SOURCE,TARGET for one or more distinct configured suite names,
+  e.g. evalshift compare --pair router=gpt-4o-mini,gpt-4o --pair support=gemini-2.5-flash,gemini-2.5-pro
+  Overrides both models per suite without editing YAML. Cannot combine with --suite,
+  --suite-name, --from or --to. Those flags are single-use. --resume takes at most one pair.
+  Checks all suite names, JSONL files and required API keys before dispatch. Runs in order,
+  one run ID and cost check per suite. A pipeline error stops the batch.
   A side left unresolved -> exit 1 "missing model selection: pass --from / --to, or set
   source_model / target_model under suites.<name> or defaults in evalshift.yaml." (without
-  --suite-name, or with a name that has no suites: entry: "...pass --from / --to or set
+  a selected suite entry: "...pass --from / --to or set
   defaults.source_model / defaults.target_model in evalshift.yaml."). Same rule for compare.
   --suite default ./golden.jsonl; --suite-name selects a
   key under suites: in config. Costs money — always calls real models.
@@ -296,12 +306,12 @@ evalshift report RUN_ID [-c CONFIG] [--open] [--insights/--no-insights (default 
   row (tool_selection stamps TOOL_SELECTION_DRIFT on its conformance and divergence rows).
 evalshift compare [run flags] [--gate SEVS] [--policy-gate] [--open] [--push]
     [--insights/--no-insights (default on)]
-  doctor -> run -> evaluate -> analyze -> report under one live progress display, for one
-  suite. Auto-selects the suite when exactly one is wired; with several, pass --suite-name
-  (there is no run-every-suite mode -- loop in the shell or use a CI matrix job per suite).
+  doctor -> run -> evaluate -> analyze -> report per selected suite, each with a separate
+  report. --push and --open apply to each. Any failed gate gives exit 1 after the other
+  suites finish. report.json includes suite_name (null for raw paths) and suite_path.
   Freshness: with captures.max_age or captures.max_cases set, prints doctor's `suite
   freshness` findings as `⚠` lines above the verdict (compare drops doctor warn rows, so it
-  computes them itself) -- for the suite it runs when named with --suite-name OR auto-selected
+  computes them itself) -- for suites named by --pair or --suite-name or auto-selected
   (single wired suite) and `source: captured`; NOT for --suite <path>. Measured against the
   suite's source model (suites.<name>.source_model, else defaults.source_model), not --from.
   This is how a CI-only team learns its suite is stale.
@@ -1010,7 +1020,7 @@ suites:                             # managed block; capture sync rewrites betwe
       trace_invariants: [...]|null       # kept verbatim by capture sync on managed entries
   # Resolved by EvalShiftConfig.evaluators_for(suite_name) -- the single resolution point;
   # evaluate, report and the hosted bundle all route through it, so scored set == reported set.
-  # RunState.suite_name carries the name (set by run/compare from --suite-name; None for a raw
+  # RunState.suite_name carries the name (automatic, --pair or --suite-name, None for a raw
   # --suite <path>). None, or a name with no entry -> the top-level block, unchanged.
   # The pair resolves the same way: EvalShiftConfig.models_for(suite_name) -> SuiteModels(source,
   # target, source_key, target_key); None / unknown name -> the defaults pair. *_key is the config
@@ -1200,6 +1210,10 @@ Per (prompt_id, evaluator_name, slice_name) over paired per-example deltas (targ
    critical: regression, p<.01 AND |d|>0.8 | high: significant, |d|>0.5
    medium: significant, |d|>0.2 | low: significant, small effect
    improved: significant, delta>0 | none: not significant | insufficient: n<5
+If a model explicitly requires max_completion_tokens, EvalShift retries with the same
+max_tokens cap under that name and remembers the parameter for that model on the client.
+When OpenAI rejects function tools with reasoning and directs the caller to /v1/responses,
+EvalShift retries tool calls via the Responses API, preserving reasoning and the model ID.
 Truncated (max_tokens-capped) calls excluded from stats; empty-but-complete outputs counted.
 
 Sampling control: every test assumes the model is the ONLY difference between arms, which holds
@@ -1609,7 +1623,7 @@ content leaves the machine.
     concurrency, cache, max_cost_usd, max_tokens, samples_per_example) -- its source_model /
     target_model are the run's SUITE-RESOLVED configured pair (models_for(state.suite_name)),
     so eval_config_hash is unchanged for a suite with no model key and moves when a suite's
-    key differs from defaults (as editing defaults always did); --from/--to never enter it
+    key differs from defaults (as editing defaults always did). --from/--to and --pair never enter it
     (the manifest's model ids are what the run called); slices (always [] --
     a legacy key kept so eval_config_hash stays stable; the top-level config key is removed);
     full evaluators block INCLUDING each llm_judge criterion_prompt text (keep judge criteria
@@ -1830,7 +1844,7 @@ content leaves the machine.
 - Per-suite models resolve through EvalShiftConfig.models_for(suite_name) ONLY -- per-field
   inheritance from defaults. run/compare (the pair to call), capture sync (staleness +
   guardrail), doctor/compare freshness, doctor/validate judge family and the bundle's hashed
-  snapshot all call it. run/compare pass the raw --suite-name, the same value they give
+  snapshot all call it. run/compare pass the selected name, the same value they give
   evaluators_for and RunState.suite_name, so pair, evaluators and recorded name always agree.
 - expected_tools[].provenance defaults to "captured": promote/sync transcribe arguments from
   the source model's own call, so on those rows the source scores 1.0 BY CONSTRUCTION and
@@ -2037,8 +2051,8 @@ suite does not describe the model under test: re-capture it against the agent ac
 or set conformance: off. Any verdict printed beside it is arithmetic over the wrong suite.
 analyze/compare print the specific reason + recommended fix under the verdict line (also in
 migration_decision.json as reason/recommendations).
---resume aborts -> config or suite path changed since the run started (config_hash mismatch); start
-  fresh. A CLI upgrade that added config fields moves the hash too (an older CLI's in-progress
+--resume aborts -> check suite name and both model overrides. If the config or suite path changed
+  (config_hash mismatch), start fresh. A CLI upgrade that added fields moves the hash too (an older CLI's in-progress
   run cannot be resumed). Suite contents are not hashed: an edited suite at the same path
   resumes silently.
 Failed calls -> recorded in raw.jsonl with error, pair gets an errored 0.5/0.5 row excluded from

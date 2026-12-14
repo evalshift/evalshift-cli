@@ -419,7 +419,7 @@ A list of prompt definitions. Each entry has:
 | `concurrency`   | int    | 10 (1 ≤ x ≤ 64)               | Max in-flight LLM calls during `evalshift run` **and** `evalshift evaluate` (the embedding and judge calls made while scoring). |
 | `cache`         | bool   | `true`                        | Read/write the project's SQLite cache at `.evalshift/cache.db` (in the folder the command runs in). `run`/`compare --no-cache` bypass reads for one run while still writing. Covers run-stage completions — for examples that offer tools, one entry per replayed round — plus `semantic` embeddings and `llm_judge` verdicts. See [Response cache](https://github.com/evalshift/evalshift-cli/blob/main/DOCS.md#response-cache) for the key. |
 | `max_cost_usd`  | float  | 50.0                          | Soft ceiling reserved for future enforcement. The pre-flight cost prompt currently triggers above $10 (skip with `--yes`). |
-| `max_tokens`    | int    | 4096 (`> 0`)                  | Completion length cap sent to every model call. Raise it if outputs are being truncated (the provider returns `finish_reason == "length"`); a `prompts[].max_tokens` entry overrides it per prompt. Truncated calls are detected, surfaced in the report, and **excluded from the regression statistics** so a cut-off output can't manufacture a false regression. |
+| `max_tokens`    | int    | 4096 (`> 0`)                  | Completion length cap sent to every model call. A `prompts[].max_tokens` entry overrides it per prompt. When the provider explicitly requires `max_completion_tokens`, EvalShift retries with the same cap under that name for that model. Raise the cap if outputs are being truncated (`finish_reason == "length"`). Truncated calls are surfaced in the report and **excluded from the regression statistics** so a cut-off output can't manufacture a false regression. |
 | `samples_per_example` | int | 1 (1 ≤ x ≤ 20)           | How many times each `(prompt, example)` is sent to **each** model. Above 1, every sample is its own live call (the cache keys on the sample index), sample *i* of the source is scored against sample *i* of the target, and the example's row in `scores.jsonl` becomes the **mean over samples** with the per-sample scores and the within-example `delta_variance` under `metadata.samples`. The paired tests still run over examples, not samples, so this reduces noise without inflating `n`. Cost and the call count multiply by it; only worth turning on for a model that samples non-deterministically (see the report banner). See [Methodology](methodology.md#limitations-to-be-aware-of). |
 
 ### Run insights
@@ -970,11 +970,11 @@ suites:
 | `target_model` | string | optional | The model this suite is migrating to. Omitted (the default) inherits `defaults.target_model`. |
 | `managed`    | bool   | optional | Whether `capture sync` owns this entry. Default `true`. |
 
-Resolution precedence for `run` and `compare`: an explicit `--suite <path>`
-wins, then `--suite-name <name>` (looked up here). With neither flag, a config
-that wires exactly one suite uses it; one that wires two or more is an error
-that lists a ready-to-run command per suite; `./golden.jsonl` is the fallback
-only when `suites:` is empty.
+For `run` and `compare`, select one suite with `--suite <path>` or
+`--suite-name <name>`, or give a [model pair](#per-suite-models) for each
+suite you want to run. Without a selector, the CLI uses the only configured
+suite, asks you to choose if there are several, or falls back to
+`./golden.jsonl` when `suites:` is empty.
 
 ### Per-suite `evaluators`
 
@@ -1017,14 +1017,40 @@ So in the example above `main_chat` is scored with its own two tool evaluators
 plus whatever `semantic` / `llm_judge` / `structural` the top level declares,
 and `briefing` is scored with the top level alone. The same resolution feeds
 `evaluate`, the HTML report and the hosted bundle, so what was scored is what is
-reported. A run launched with a raw `--suite <path>` (no `--suite-name`), or with
-a name that has no `suites:` entry, resolves to the top-level block.
+reported. A raw `--suite <path>` uses the top-level block. A named or
+automatically selected suite uses its own overrides.
 
 ### Per-suite models
 
-Agents in one project do not always run on one model: a router on a small fast
-model, a support agent on a large one, each with its own migration. A suite can
-name its own pair; one that does not uses [`defaults`](#defaults).
+To test several migrations without changing `evalshift.yaml`, pass one
+`--pair SUITE=SOURCE,TARGET` per existing suite name. This works with both
+`run` and `compare`.
+
+```bash
+evalshift compare \
+  --pair router=gpt-4o-mini,gpt-4o \
+  --pair support=gemini-2.5-flash,gemini-2.5-pro
+```
+
+The CLI checks the suite names, JSONL files and required provider keys before
+starting the first run. It runs suites in order, applying each suite's
+evaluators and cost confirmation separately. Each gets its own run ID.
+`compare` also produces a report for each and applies `--open` and `--push`
+to each if requested. A failed gate lets later suites run and makes the command
+exit 1 at the end. A pipeline error stops the batch.
+
+Use each suite name once. Use `--pair` on its own, without `--suite`,
+`--suite-name`, `--from` or `--to`. To resume an interrupted batch, pass
+`--resume` with just the interrupted suite's pair. The suite name, source and
+target must match the saved run. Start the remaining suites separately.
+
+For regular comparisons, save a pair under the suite's name. Omitted models
+come from [`defaults`](#defaults).
+
+For suites with function tools, keep the same OpenAI model ID even if the
+model requires the Responses API for reasoning. When Chat Completions reports
+that requirement, EvalShift retries the tool call through the Responses API
+with reasoning enabled.
 
 ```yaml
 defaults:
@@ -1048,12 +1074,8 @@ suites:
   An empty string is an error.
 - **Precedence for a run:** `--from` / `--to`, then the suite's key, then
   `defaults`.
-- **Selected by `--suite-name`**, the same rule as
-  [per-suite `evaluators`](#per-suite-evaluators): `evalshift compare
-  --suite-name router` runs the router's pair. A run that does not pass
-  `--suite-name` — a raw `--suite <path>`, or the one wired suite picked up
-  automatically — uses the `defaults` pair, so pass `--suite-name` to a suite
-  that has its own. The [GitHub Action](github-action.md) always does.
+- **Automatic selection** uses the same models and [evaluators](#per-suite-evaluators)
+  as `--suite-name`. A raw `--suite <path>` uses the project defaults.
 - **Every suite is compared with some target.** There is no way to mark a suite
   as not migrating: one that sets only `source_model` is still run against
   `defaults.target_model`. Leave it out of the CI matrix if that comparison
@@ -1108,8 +1130,8 @@ never touches another's entry either way.
 
 ## `retention`
 
-Bounds how much run history accumulates under `.evalshift/runs/`. Every `run` / `compare` invocation
-writes a fresh `r_<date>_<suite>_<hex>/` directory, so without a cap they pile up indefinitely.
+Bounds how much run history accumulates under `.evalshift/runs/`. Each suite selected by `run` or `compare`
+gets a fresh `r_<date>_<suite>_<hex>/` directory, so without a cap they pile up indefinitely.
 After each **completed** run the orchestrator prunes old directories automatically; an in-progress
 run and the run that just finished are never touched.
 
@@ -1121,7 +1143,7 @@ retention:
 
 | Field                | Type      | Default | Description |
 | -------------------- | --------- | ------- | ----------- |
-| `max_runs_per_suite` | int (≥ 0) | 20      | Keep at most this many run directories **per suite** (grouped by the suite slug in the run id), evicting the oldest by mtime. `0` disables count-based pruning. |
+| `max_runs_per_suite` | int (≥ 0) | 20      | Keep at most this many run directories **per suite** (grouped by run ID slug and recorded suite name), evicting the oldest by mtime. `0` disables count-based pruning. |
 | `run_ttl_days`       | int (≥ 1) | (none)  | Also evict run directories older than this many days. Omit to disable age-based pruning. |
 
 Pruning is grouped per suite, so a rarely-run suite isn't evicted just because another suite is
@@ -1474,7 +1496,7 @@ not `--from`.
   `…; set captures.max_cases` when `max_age` is already set. Existing configs get this nudge;
   `init` scaffolds both limits.
 - `compare` prints the same findings as `⚠` lines above the verdict, for the suite it runs when
-  that suite is named with `--suite-name` or auto-selected as the only wired suite. A suite given
+  that suite is named with `--suite-name`, selected by `--pair`, or auto-selected. A suite given
   by `--suite <path>` gets none.
 
 Neither is ever a failure. The trade-off of route balancing: rate budgets such as

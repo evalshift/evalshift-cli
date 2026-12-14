@@ -326,18 +326,20 @@ class TestRunPerSuiteModels:
             "gemini-2.5-flash",
         )
 
-    def test_a_bare_run_still_resolves_like_no_suite_was_named(
+    def test_a_bare_run_uses_the_only_suites_name_and_models(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """ES-94: the auto-selected suite is not treated as named.
-
-        Pair, evaluators and recorded name must agree, so until that ticket
-        lands the pair of a bare run is the ``defaults`` one.
-        """
         one = self._TWO.replace(
             "          support:\n            source: jsonl\n            path: support.jsonl\n", ""
-        )
+        ).replace("          target_model: gemini-2.5-pro\n", "")
         kwargs, _ = self._invoke(monkeypatch, tmp_path, one)  # no --suite-name
+        assert kwargs["suite_name"] == "router"
+        assert (kwargs["source_model"], kwargs["target_model"]) == ("gpt-5.4-mini", "gpt-5.6-luna")
+
+    def test_an_explicit_path_uses_defaults(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        kwargs, _ = self._invoke(monkeypatch, tmp_path, self._TWO, "--suite", "router.jsonl")
         assert kwargs["suite_name"] is None
         assert (kwargs["source_model"], kwargs["target_model"]) == (
             "gemini-2.5-flash",
@@ -361,7 +363,7 @@ class TestRunPerSuiteModels:
         kwargs, flat = self._invoke(monkeypatch, tmp_path, no_target, "--suite-name", "tpyo")
         assert kwargs == {}
         assert "suites.tpyo" not in flat
-        assert "set defaults.source_model / defaults.target_model" in flat
+        assert "unknown --suite-name" in flat
 
 
 # ---------------------------------------------------------------------------

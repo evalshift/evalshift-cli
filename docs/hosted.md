@@ -166,6 +166,11 @@ Run the whole local pipeline, then push:
 evalshift compare --suite-name <suite> --yes --push
 ```
 
+With multiple `--pair` options, `compare --push` uploads each completed run
+separately. The manifest uses the recorded suite name and the models the run
+called. The configuration hash uses the suite's configured models. For
+`bundle` and `push`, choose at most one of `--suite` and `--suite-name`.
+
 `push` validates the bundle against the same schema the server uses before it
 opens a connection, so a stale, hand-edited, or foreign bundle fails locally in
 under a second instead of after a full upload:

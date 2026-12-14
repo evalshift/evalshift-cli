@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run` and `compare` accept repeatable `--pair SUITE=SOURCE,TARGET` overrides.
+  Run several named suites with different models without editing
+  `evalshift.yaml`. Each gets a separate run and `compare` writes a report
+  for each. A failed gate makes the command exit 1 after the other suites run.
 - **A suite can name its own source and target model.** One project often has
   agents on different models — a router on a small one, a support agent on a
   large one — and one `defaults` pair could describe only one of them: the
@@ -22,13 +26,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never writes either one). `doctor` and `compare` freshness findings, and the
   `doctor` / `validate` judge-family check, read each suite's own pair; a judge
   overlap with a suite's own model is prefixed `suite <name>: ` (`suites <a>,
-  <b>: ` when several share it). The
-  suite's pair applies when the suite is selected with `--suite-name`, as the
-  GitHub Action does: a run given a raw `--suite <path>`, or a bare run that
-  picks the one wired suite up automatically, uses the `defaults` pair. No
+  <b>: ` when several share it). Named and automatically selected suites use
+  their own pair. A raw `--suite <path>` uses the `defaults` pair. No
   action input is needed. Older CLIs reject the two keys, so update a CI
   `evalshift-version:` pin first. See
   [Per-suite models](docs/configuration.md#per-suite-models).
+
+### Fixed
+
+- When a model explicitly requires `max_completion_tokens`, the CLI retries
+  with that parameter and keeps the configured `max_tokens` limit on both
+  text and tool calls.
+- When OpenAI rejects function tools with reasoning on Chat Completions,
+  the CLI retries through the Responses API and keeps reasoning enabled.
+- Bare `run` and `compare` now apply the sole configured suite's models and
+  evaluators and record its name (ES-94). Hosted bundles keep that name even
+  when several suites share a file. This can change the evaluation hash of
+  previously auto-selected suites with their own evaluator settings.
+- `--resume` picks the latest in-progress run by start time, including runs
+  from the same day. It rejects a different suite name or source/target model
+  before any more calls are made. Resume one suite at a time.
+- HTML and JSON reports carry the recorded suite name. Retention keeps
+  separate counts when two suite names produce the same run ID slug.
+- `run`, `compare`, `bundle` and `push` reject conflicting `--suite` and
+  `--suite-name` flags. `run` and `compare` also reject repeated single-use
+  suite and model flags.
 
 ### Changed
 
@@ -42,8 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`eval_config_hash` covers the pair configured for the run's suite.** The
   hosted bundle's hashed config snapshot carries the suite's own
   `source_model` / `target_model` in place of the `defaults` ones when the
-  suite sets them. A suite without model keys hashes exactly as before, so no
-  hosted baseline moves. Setting a key that differs from `defaults` starts a
+  suite sets them. For a given evaluator set, a suite without model keys
+  keeps the same hash. Setting a key that differs from `defaults` starts a
   new baseline lineage for that suite, as editing `defaults` always has.
 - **Upgrading moves the resume `config_hash`** for a config with a `suites:`
   entry: the two new keys are part of each entry's canonical dump, set or

@@ -35,6 +35,7 @@ import re
 import secrets
 import shutil
 import time
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import asdict, dataclass
@@ -128,14 +129,22 @@ def list_runs(base: Path | None = None) -> list[Path]:
 
 def find_latest_in_progress(base: Path | None = None) -> Path | None:
     """Return the most recently-created ``in_progress`` run dir, if any."""
-    for path in reversed(list_runs(base)):
+    # Directory names sort by suite slug and random suffix within each day.
+    latest: Path | None = None
+    latest_start: datetime | None = None
+    for path in list_runs(base):
         try:
             state = read_state(path)
         except CheckpointError:
             continue
-        if state.status == "in_progress":
-            return path
-    return None
+        if state.status != "in_progress":
+            continue
+        started = state.started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
+        if latest_start is None or started >= latest_start:
+            latest_start, latest = started, path
+    return latest
 
 
 # ---------------------------------------------------------------------------
@@ -239,8 +248,16 @@ def prune_runs(
         if ttl_seconds is not None:
             doomed.update(path for mtime, path in entries if now - mtime > ttl_seconds)
         if max_runs_per_suite > 0 and len(entries) > max_runs_per_suite:
-            keep = {path for _, path in entries[len(entries) - max_runs_per_suite :]}
-            doomed.update(path for _, path in entries if path not in keep)
+            # Slugs are normalized and truncated. Split overflowing groups by
+            # the recorded name so help-desk cannot evict help_desk's reports.
+            counts: Counter[str | None] = Counter()
+            for _, path in reversed(entries):
+                name = None
+                with suppress(CheckpointError):
+                    name = read_state(path).suite_name
+                counts[name] += 1
+                if counts[name] > max_runs_per_suite:
+                    doomed.add(path)
 
     removed: list[Path] = []
     for path in sorted(doomed, key=lambda p: p.name):

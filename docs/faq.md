@@ -99,9 +99,10 @@ DeepSeek API, and its estimated capture cost uses DeepSeek's API price.
 
 ## Can I resume a run after Ctrl+C / a crash?
 
-Yes. `evalshift run --resume` finds the latest in-progress run for
-the project, validates that the config and the suite path haven't changed
-since, and continues from where it left off. Already-completed calls
+Yes. `evalshift run --resume` and `evalshift compare --resume` check the
+latest in-progress run's configuration, suite path, suite name and canonical
+source and target model IDs. Repeat the original model overrides. For a batch,
+pass only the interrupted suite's `--pair`. Already-completed calls
 (including ones that errored at the LLM layer) are skipped.
 
 A config change or a different suite path between attempts aborts the

@@ -21,7 +21,14 @@ NOW = 1_000_000_000.0
 DAY = 86_400.0
 
 
-def _make_run(base: Path, name: str, *, age_days: float = 0.0, status: str | None = None) -> Path:
+def _make_run(
+    base: Path,
+    name: str,
+    *,
+    age_days: float = 0.0,
+    status: str | None = None,
+    suite_name: str | None = None,
+) -> Path:
     """Create a run dir under ``base`` with mtime ``age_days`` before NOW.
 
     When ``status`` is given, a valid ``state.json`` is written so `_is_in_progress` can read it;
@@ -40,6 +47,7 @@ def _make_run(base: Path, name: str, *, age_days: float = 0.0, status: str | Non
                 models=RunModels(source="gpt-a", target="gpt-b"),
                 prompt_ids=["p1"],
                 suite_path="golden.jsonl",
+                suite_name=suite_name,
                 total_evaluations=1,
             ),
         )
@@ -85,6 +93,19 @@ def test_grouping_is_per_suite(runs_base: Path) -> None:
     assert len(removed) == 4
     survivors = _names(list(runs_base.iterdir()))
     assert survivors == {"r_20260702_alpha_a00002", "r_20260702_beta_b00002"}
+
+
+def test_count_keeps_each_named_suite_even_when_slugs_collide(runs_base: Path) -> None:
+    for i, name in enumerate(("help-desk", "help_desk", "help-desk")):
+        _make_run(
+            runs_base,
+            f"r_20260708_help_desk_00000{i}",
+            age_days=3 - i,
+            status="completed",
+            suite_name=name,
+        )
+    removed = prune_runs(runs_base, max_runs_per_suite=1, now_ts=NOW, dry_run=True)
+    assert _names(removed) == {"r_20260708_help_desk_000000"}
 
 
 def test_ttl_prunes_old_runs(runs_base: Path) -> None:

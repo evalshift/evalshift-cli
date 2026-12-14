@@ -188,17 +188,25 @@ evalshift report <run-id> --open
 ```
 
 `evalshift compare` accepts every flag the underlying commands do
-(`--from/--to`, `--config`, `--suite`, `--suite-name`, `--yes`, `--resume`,
+(`--from/--to`, `--config`, `--suite`, `--suite-name`, `--pair`, `--yes`, `--resume`,
 `--gate`, `--policy-gate`, `--open`, `--push`).
 
 When run in a terminal, `report` and `compare` finish with a one-line request
 to star [the repo on GitHub](https://github.com/evalshift/evalshift-cli). It is
 skipped whenever output is piped or captured, so CI logs stay clean.
 
-One invocation compares two models on **one** suite. It picks the suite for
-you when `evalshift.yaml` wires exactly one; with several, name it with
-`--suite-name` (the error lists a ready-to-run command per suite). To cover
-every suite, loop:
+When `evalshift.yaml` names exactly one suite, a bare `compare` uses that
+suite's models and evaluators. With several suites, use `--suite-name` to
+choose one. To try different models on several named suites without changing
+the file, repeat `--pair`. Each suite gets its own report.
+
+```bash
+evalshift compare \
+  --pair support_agent=gemini-2.5-flash,gemini-2.5-pro \
+  --pair billing_agent=gpt-4o-mini,gpt-4o
+```
+
+To run several suites with the models already configured for each, loop:
 
 ```bash
 for s in support_agent billing_agent; do

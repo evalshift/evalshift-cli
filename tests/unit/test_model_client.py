@@ -893,7 +893,7 @@ class TestEmptyOutputWarning:
 
 
 # ---------------------------------------------------------------------------
-# Temperature value rejection (reasoning-tier models)
+# Provider parameter rejections (reasoning-tier models)
 # ---------------------------------------------------------------------------
 
 # Name-based to match _map_exception's idiom: production raises
@@ -904,6 +904,95 @@ _TEMP_400_MSG = (
     "OpenAIException - Unsupported value: 'temperature' does not support 0.0 "
     "with this model. Only the default (1) value is supported."
 )
+
+_TOKEN_400_MSG = (
+    "OpenAIException - Unsupported parameter: 'max_tokens' is not supported with this model. "
+    "Use 'max_completion_tokens' instead."
+)
+
+
+class TestCompletionTokenLimit:
+    async def test_preserves_cap_across_text_and_tool_calls_per_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, Any]] = []
+
+        def handler(**kwargs: Any) -> Any:
+            calls.append(kwargs)
+            if kwargs["model"] == "openai/gpt-6.2-sol" and "max_tokens" in kwargs:
+                raise _BadRequestError(_TOKEN_400_MSG)
+            return _OPENAI_SINGLE_RESPONSE if "tools" in kwargs else _FakeResponse("ok")
+
+        _patch_acompletion(monkeypatch, handler)
+        client = ModelClient(retry_policy=RetryPolicy(max_attempts=1))
+        await client.complete(model="gpt-6.2-sol", prompt="hi", max_tokens=123)
+        await client.complete_with_tools(
+            model="openai/gpt-6.2-sol", prompt="hi", tools=[_DEMO_TOOL], max_tokens=456
+        )
+        await client.complete(model="gpt-4o", prompt="hi", max_tokens=789)
+        assert [(c.get("max_tokens"), c.get("max_completion_tokens")) for c in calls] == [
+            (123, None),
+            (None, 123),
+            (None, 456),
+            (789, None),
+        ]
+
+    async def test_no_loop_if_provider_repeats_rejection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, Any]] = []
+
+        def handler(**kwargs: Any) -> Any:
+            calls.append(kwargs)
+            raise _BadRequestError(_TOKEN_400_MSG)
+
+        _patch_acompletion(monkeypatch, handler)
+        client = ModelClient(retry_policy=RetryPolicy(max_attempts=1))
+        with pytest.raises(ModelError, match="max_completion_tokens"):
+            await client.complete(model="gpt-6.2-sol", prompt="hi")
+        assert len(calls) == 2
+
+
+class TestOpenAIToolRouting:
+    async def test_switches_only_tool_calls_to_responses_and_keeps_model_identity(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, Any]] = []
+
+        def handler(**kwargs: Any) -> Any:
+            calls.append(kwargs)
+            if "tools" not in kwargs:
+                return _FakeResponse("ok")
+            if kwargs["model"] == "openai/gpt-6.2-sol":
+                raise _BadRequestError(
+                    "Function tools with reasoning_effort are not supported for gpt-6.2-sol "
+                    "in /v1/chat/completions. To use function tools, use /v1/responses or "
+                    "set reasoning_effort to 'none'."
+                )
+            return _OPENAI_SINGLE_RESPONSE
+
+        _patch_acompletion(monkeypatch, handler)
+        client = ModelClient(retry_policy=RetryPolicy(max_attempts=1))
+        for _ in range(2):
+            result = await client.complete_with_tools(
+                model="gpt-6.2-sol", prompt="hi", tools=[_DEMO_TOOL], max_tokens=123
+            )
+            assert result.model_id == "openai/gpt-6.2-sol"
+            assert len(result.trace.calls) == 1
+        await client.complete(model="gpt-6.2-sol", prompt="hi")
+        await client.complete_with_tools(model="gpt-4o", prompt="hi", tools=[_DEMO_TOOL])
+        assert [c["model"] for c in calls] == [
+            "openai/gpt-6.2-sol",
+            "openai/responses/gpt-6.2-sol",
+            "openai/responses/gpt-6.2-sol",
+            "openai/gpt-6.2-sol",
+            "openai/gpt-4o",
+        ]
+        for call in calls[1:3]:
+            assert call["store"] is False
+            assert call["max_tokens"] == 123
+            assert call["tools"] == calls[0]["tools"]
+            assert "reasoning_effort" not in call
 
 
 class TestTemperatureValueRejection:
