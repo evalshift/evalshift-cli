@@ -85,6 +85,7 @@ dev = [
 [project.urls]
 Homepage = "https://www.evalshift.dev"
 Documentation = "https://www.evalshift.dev/docs/cli"
+Examples = "https://github.com/evalshift/evalshift-cli/tree/main/examples"
 Repository = "https://github.com/evalshift/evalshift-cli"
 Issues = "https://github.com/evalshift/evalshift-cli/issues"
 Changelog = "https://github.com/evalshift/evalshift-cli/blob/main/CHANGELOG.md"

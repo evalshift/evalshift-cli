@@ -113,7 +113,9 @@ Doing it by hand, the mapping is:
 
 ## Quickstart
 
-Point EvalShift at a real project. `evalshift init` writes a capture-first config, the [evalshift-sdk](https://github.com/evalshift/evalshift-sdk) records what your agent actually does, and `capture sync` turns those recordings into a golden suite:
+For a first check without API keys, [try the two-case JSONL example](docs/getting-started.md#try-a-suite-without-captures). Run `evalshift validate` to check the file and prompt together. A live `compare` sends the cases to the configured providers and may incur charges.
+
+For an existing agent, `evalshift init` writes the config, the [capture SDK](https://github.com/evalshift/evalshift-sdk) records model and tool calls, and `capture sync` turns those recordings into a golden suite. Set the source model to the one your agent uses before syncing.
 
 ```bash
 evalshift init
@@ -130,7 +132,7 @@ See [Project setup](#project-setup) and [Capturing from production](#capturing-f
 
 ## Project setup
 
-`evalshift init` is the real-project entry point. Writes **only** a minimal, capture-first `evalshift.yaml`: a passthrough `replay` prompt (`content: "{input}"`), advisory LLM-judge and semantic evaluators (both active for every provider), a migration policy, `captures:` limits (`max_age: 14d`, `max_cases: 200`, with `store:` commented out; see [Bounded suites](#capturing-from-production)), and an empty managed `suites:` block for `capture sync` to fill. The intended flow: instrument your agent with the evalshift-sdk → record captures → `evalshift capture sync` → run against the promoted suite.
+`evalshift init` creates `evalshift.yaml` with a passthrough `replay` prompt (`content: "{input}"`), advisory LLM-judge and semantic evaluators, a migration policy, [capture limits](#capturing-from-production) (`max_age: 14d` and `max_cases: 200`) and an empty managed `suites:` block for `capture sync` to fill. It also writes `EVALSHIFT.md` and links it from agent instructions by default. Pass `--no-wire-agents` to skip those files.
 
 `init` options:
 
