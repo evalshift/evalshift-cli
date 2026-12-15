@@ -76,8 +76,16 @@ Quickstart (recommended, capture-first):
                                            and the managed `suites:` block in evalshift.yaml
 6. evalshift compare --suite-name <suite> --to <candidate-model>   (real API calls; costs money —
    confirm prompt above $10 estimate)
-Suite-first alternative: hand-write golden.jsonl and point `suites:` at it. Fully supported;
-capture-first is recommended because the suite is only worth the examples in it.
+
+First check without API keys or captures: in a new directory run
+  evalshift init --provider openai --no-wire-agents
+Save one JSON object per line in golden.jsonl next to evalshift.yaml, for example
+  {"id":"late","inputs":{"input":"Reply with billing or delivery only. My parcel is a week late."},"tools":[]}
+The scaffold renders {input} from inputs.input. Use "tools":[] for a text-only case.
+Run `evalshift validate` to check the config, prompts and suite without model calls.
+With no named suites, `compare` reads golden.jsonl by default. Set provider credentials
+and pass --from SOURCE --to TARGET for a live run. Provider charges can apply.
+The default text evaluators compare outputs to each other. Matching replies may both be wrong.
 
 ## Pipeline and artifacts
 

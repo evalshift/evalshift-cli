@@ -1,7 +1,7 @@
 # Getting started
 
-This page walks you from a fresh shell to a working `evalshift.yaml` in
-under a minute.
+Start with recorded agent calls or [try a small JSONL suite](#try-a-suite-without-captures)
+before connecting a model provider.
 
 ## 1. Install
 
@@ -30,17 +30,38 @@ production agent that only records captures installs the SDK alone:
 uv pip install evalshift-sdk
 ```
 
-It is optional for this walkthrough — you can hand-write `golden.jsonl`
-instead (see step 5) — but it is how real projects build their suite
-fastest.
+You can skip recording if you already have test cases in `golden.jsonl`.
+
+### Try a suite without captures
+
+These steps check your config and test data locally. They require no API key.
+In a new directory, run `evalshift init --provider openai --no-wire-agents`.
+Save these lines as `golden.jsonl` beside `evalshift.yaml`, with one JSON
+object per line.
+
+```jsonl
+{"id":"late","inputs":{"input":"Reply with billing or delivery only. My parcel is a week late."},"tools":[]}
+{"id":"duplicate","inputs":{"input":"Reply with billing or delivery only. I was charged twice."},"tools":[]}
+```
+
+Run `evalshift validate`. It should load one prompt and two compatible
+examples. The generated prompt uses `{input}`, so each example needs an
+`inputs.input` value. Include `"tools":[]` for text-only cases.
+
+For a live comparison, set `OPENAI_API_KEY`, check the configured judge and
+embedding model, then run
+`evalshift compare --from gpt-5.4-mini --to gpt-5.4 --open` with models your
+account can access. Provider charges apply. The report lets you inspect
+both answers. [Semantic similarity](evaluators.md#semantic-cheap) measures
+agreement with the source, so check the labels yourself as well.
 
 ## 2. Set provider API keys
 
 EvalShift calls the provider you configure — any provider LiteLLM supports — directly using your own keys.
 Local runs do not send prompts or outputs to an EvalShift-operated server.
-Provider responses are cached in the project at `.evalshift/cache.db`, so re-running an
-unchanged suite (agent suites included) makes no new calls. The run says how many calls it
-replayed; pass `--no-cache` to send them all live.
+The CLI can reuse unexpired model responses from `.evalshift/cache.db`.
+The run shows how many calls it replayed. Pass `--no-cache` to refresh
+run responses. Evaluators and report insights can make additional calls.
 
 Set whichever providers you intend to use:
 

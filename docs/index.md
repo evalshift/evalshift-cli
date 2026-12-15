@@ -1,32 +1,12 @@
 # EvalShift
 
-Open-source LLM migration and regression testing for AI agents.
+EvalShift is an open-source Python CLI for LLM migration and regression
+testing. Replay the same cases on two models to compare output quality,
+tool calls, cost and latency. Each suite gets its own HTML report.
 
-```
-evalshift-sdk    captures real agent behavior in production
-      ↓
-evalshift CLI    replays it against a candidate model — scores, stats, report
-      ↓
-hosted (opt-in)  run history, diffs, PR gates
-```
-
-Compare an existing model against a replacement before you migrate.
-Replay golden suites, evaluate semantic and structural behavior,
-detect tool-call regressions, and gate model changes in CI.
-
-Run your prompts on two LLMs and find out, with statistical confidence,
-what regressed.
-
-EvalShift is a local-first CLI that helps engineering teams migrate
-safely between LLM versions. Point it at your prompts and a golden
-suite of inputs; it runs both models, scores the outputs with
-structural / semantic / LLM-as-judge / tool-call evaluators, and
-produces a single-file HTML report with **defensible statistics**:
-paired tests, Cohen's d, 95% CIs, and Benjamini-Hochberg correction
-across every comparison.
-
-Hosted commands are available when you explicitly log in
-and push a run. Local runs remain local by default.
+[Validate your first two cases without API keys](getting-started.md#try-a-suite-without-captures)
+or [record agent calls with the capture SDK](sdk.md). Live comparisons
+use your provider credentials and may incur charges.
 
 ## The four pieces
 
@@ -36,9 +16,6 @@ and push a run. Local runs remain local by default.
 | **CLI** (`evalshift`) | Runs the suite on two models, scores, analyses, reports. | this site |
 | **GitHub Action** | Runs the pipeline on pull requests, comments, gates the check. | [GitHub Action](github-action.md) |
 | **Hosted server** | Optional. Stores pushed runs, diffs branches, drives PR comments. | [Hosted EvalShift](hosted.md) |
-
-Data flow: SDK captures → CLI runs and bundles → hosted server stores and diffs
-→ web app displays.
 
 ## The pipeline
 
@@ -52,14 +29,25 @@ evalshift compare --suite-name <suite> --to <candidate-model>
                                       # doctor → run → evaluate → analyze → report
 ```
 
-Or drive each stage by hand:
+For different models per suite, repeat `--pair SUITE=SOURCE,TARGET`. Each
+name must exist in `evalshift.yaml`. The overrides apply to this invocation.
+See [per-suite models](configuration.md#per-suite-models).
+
+```bash
+evalshift compare \
+  --pair router=gpt-5.4-mini,gpt-5.4 \
+  --pair support=claude-sonnet-5,claude-opus-4-8
+```
+
+You can also run each stage separately. Use the run ID printed by `run`
+for the remaining stages.
 
 ```
-evalshift doctor      # verify env + config
-evalshift run         # call both models on every example
-evalshift evaluate    # score every (source, target) pair
-evalshift analyze     # paired tests + BH correction
-evalshift report      # single-file HTML report
+evalshift doctor
+evalshift run --suite-name <suite> --to <candidate-model>
+evalshift evaluate <run-id>
+evalshift analyze <run-id>
+evalshift report <run-id>
 ```
 
 Each stage writes its artefact under `.evalshift/runs/<run-id>/`:
@@ -80,8 +68,8 @@ Hosted commands add optional sharing and CI workflows:
 ```
 evalshift login       # authenticate the CLI for hosted upload
 evalshift whoami      # show hosted identity and org roles
-evalshift bundle      # package a completed local run
-evalshift push        # upload a bundle to hosted EvalShift
+evalshift bundle <run-id>  # package a completed local run
+evalshift push <run-id>    # upload a bundle to hosted EvalShift
 evalshift compare --suite-name <suite> --push  # run locally, then push
 ```
 
@@ -96,11 +84,12 @@ evalshift runs clean                    # prune old runs (--keep, --older-than, 
 
 ## Local-first by design
 
-For local commands, your prompts and your suite never leave your machine.
-The only outbound calls are to the LLM providers you configure — any provider
-LiteLLM supports — using your own API keys — and, if you set `captures.store`,
-reads from your own capture bucket with your own cloud credentials. `bundle` packages artifacts locally;
-hosted upload happens only when you run `push` or `compare --push`.
+EvalShift stores results locally by default. It sends requests directly
+to the providers you configure through LiteLLM, including any judge,
+embedding and insights models. If you set `captures.store`, the CLI also
+reads from your capture bucket. `bundle` creates a local archive. Review
+[which fields a push includes](hosted.md#privacy-model--exactly-what-uploads)
+before using `push` or `compare --push`.
 
 ## For AI coding agents
 

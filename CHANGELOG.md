@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The PyPI project page now includes a two-case quick start that can be
+  validated without API keys, an agent capture example, and instructions
+  for comparing different model pairs across suites.
 - **The model warnings name the key to edit.** The `capture sync` guardrail
   line now ends `— check defaults.source_model, or set
   suites.<suite>.source_model if this suite runs on a different model`, or `— check
