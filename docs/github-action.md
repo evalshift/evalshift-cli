@@ -180,8 +180,8 @@ either model: each matrix job runs the pair `evalshift.yaml` gives its suite,
 `defaults` otherwise ([Per-suite models](configuration.md#per-suite-models)).
 So two agents on two models need no workflow change, only the keys. Select
 such a suite by path and it runs the `defaults` pair instead, again with no
-warning. The two keys need an `evalshift-version` newer than `1.7.0`; an
-older CLI rejects them as unknown keys (see [Pin drift](#pin-drift)).
+warning. Set `evalshift-version` to `1.8.0` or later to use these two keys.
+Older CLIs reject them as unknown keys (see [Pin drift](#pin-drift)).
 
 So: a suite with an entry under `suites:` is selected by name, which is what
 `init --ci` scaffolds. `suite:` is for a one-off file outside the config.

@@ -1,7 +1,7 @@
 # evalshift (CLI) — complete reference for AI tools
 
 Canonical hosted copy: https://www.evalshift.dev/cli-llms-full.txt
-Package: evalshift (PyPI) | CLI entry point: evalshift | version: 1.7.0
+Package: evalshift (PyPI) | CLI entry point: evalshift | version: 1.8.0
 Python: >=3.11 | license: Apache-2.0 | status: stable
 Install: pip install evalshift   (or: uv pip install evalshift)
 
@@ -1997,9 +1997,9 @@ with: {token: "${{ secrets.EVALSHIFT_TOKEN }}", config: evalshift.yaml,
        fail-on: policy}
 # SUITE SELECTION, name vs path -- the action takes `suite-name` (a `suites:` key) or `suite`
 # (a path), never both. Only the NAME resolves that suite's own `evaluators:` override
-# and its own source_model / target_model (a CLI newer than 1.7.0; no action input for either
-# model -- each matrix job picks its suite's pair up from evalshift.yaml)
-# (EvalShiftConfig.evaluators_for maps a None name to the top-level block). A wired suite
+# and its own source_model / target_model (CLI 1.8.0 or later). Each matrix job reads
+# its suite's model pair from evalshift.yaml without extra action inputs.
+# EvalShiftConfig.evaluators_for maps a None name to the top-level block. A wired suite
 # selected by path is SILENTLY scored with the top-level evaluators: for a tool-calling suite
 # under a semantic+llm_judge top level that scores zero rows and the run dies at analyze with
 # `scores.jsonl is empty`. So a suite with a `suites:` entry is selected by name (what
