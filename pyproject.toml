@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalshift"
-version = "1.8.0"
+version = "1.8.1"
 description = "Open-source LLM migration and regression testing for AI agents. Replay real traces on two models and compare outputs, tool calls, cost and latency."
 readme = "README.md"
 license = "Apache-2.0"

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-18
+
 ### Fixed
 
 - A failed migration now names the confirmed budget breaches, measured values and limits in the report and uploaded decision. The report separates findings from the reason for the verdict.
