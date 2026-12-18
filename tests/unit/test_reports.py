@@ -867,6 +867,8 @@ class TestHtmlRender:
 
         html = render_html(build_report_payload(run_dir))
 
+        # Older decisions have the measurements but no human-readable reason.
+        assert "Latency increased by 40.2%, above the 30% limit." in html
         assert '<td class="num bad">+40.2%</td>' in html
         assert "≤ +30.0%" in html
 
@@ -2390,7 +2392,7 @@ class TestReportShell:
         html = self._html(tmp_path, decision=True)
         assert "Equivalent 0.0%" in html
         assert "Regressed 100.0%" in html
-        assert "Top regression causes" in html
+        assert "Most common findings" in html
 
     def test_the_economics_panel_names_its_costs_totals(self, tmp_path: Path) -> None:
         """Beside "+1.0% cost", a bare "$0.1045 → $0.1056" was read as a per-call price."""
@@ -3498,3 +3500,20 @@ class TestLongTablesShowTheirFirstRows:
         html = render_html(build_report_payload(cwd / ".evalshift" / "runs" / run_id))
         print_rules = html.split("@media print", 1)[1].split("\n}\n", 1)[0]
         assert ".row-more" in print_rules
+
+
+def test_html_labels_cached_latency_and_unknown_target_cost(tmp_path: Path) -> None:
+    cwd, run_id = _scaffold_full_run(tmp_path)
+    run_dir = cwd / ".evalshift" / "runs" / run_id
+    raw = run_dir / "raw.jsonl"
+    rows = [json.loads(line) for line in raw.read_text().splitlines()]
+    for row in rows:
+        row.update(cached=True, cached_rounds=1, input_tokens=100)
+        row["cost_usd"] = 0.0 if row["role"] == "target" else 0.001
+    raw.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    html = render_html(build_report_payload(run_dir))
+    assert "Latency from cache" in html
+    assert "Pricing unavailable" in html
+    assert "N/A" in html
+    assert "-100.0%" not in html
+    assert "$0.0000" not in html

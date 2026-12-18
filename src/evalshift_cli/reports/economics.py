@@ -42,6 +42,9 @@ class RoleEconomics:
     latency_ms_avg: float
     latency_ms_p95: float
 
+    # Local-only metadata. The existing bundle format stores numeric costs.
+    pricing_available: bool = True
+
 
 @dataclass(frozen=True, slots=True)
 class PromptEconomics:
@@ -108,6 +111,7 @@ def role_economics(calls: list[Call]) -> RoleEconomics:
         truncated_calls=truncated,
         empty_output_calls=empty_output,
         total_cost_usd=sum(c.cost_usd for c in calls),
+        pricing_available=all(c.price_recorded for c in calls if c.error is None),
         total_input_tokens=sum(c.input_tokens for c in calls),
         total_output_tokens=sum(c.output_tokens for c in calls),
         latency_ms_avg=float(avg_ms),

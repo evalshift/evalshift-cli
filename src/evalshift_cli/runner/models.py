@@ -347,6 +347,11 @@ class Call(_StrictModel):
         return self.finish_reason == "length"
 
     @property
+    def price_recorded(self) -> bool:
+        """Token usage with zero cost is ambiguous in existing provider and cache records."""
+        return self.cost_usd > 0 or (self.input_tokens == 0 and self.output_tokens == 0)
+
+    @property
     def latency_replayed(self) -> bool:
         """True when any part of ``latency_ms`` was replayed from the cache.
 

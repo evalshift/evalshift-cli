@@ -643,7 +643,7 @@ def test_bundle_decision_uses_policy_when_configured(
     decision = _read_bundle(result.path)["decision"]
 
     assert decision["verdict"] in {"pass", "conditional_pass", "fail", "inconclusive"}
-    assert decision["reason"] is None
+    assert decision["reason"] == "Cost increased by 100%, above the 50% limit."
     # Default policy evaluates all seven budgets at overall scope.
     assert len(decision["budget_results"]) == 7
 

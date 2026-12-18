@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A failed migration now names the confirmed budget breaches, measured values and limits in the report and uploaded decision. The report separates findings from the reason for the verdict.
+- Reports identify live, cached and mixed timing data. The latency budget uses the original timings for replayed calls, while live averages exclude them.
+- Reports show N/A when recorded tokens lack pricing on either side. An unavailable comparison no longer appears as a saving or triggers a cost increase failure.
+
 ## [1.8.0] - 2026-12-16
 
 ### Added

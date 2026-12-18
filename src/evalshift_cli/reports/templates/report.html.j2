@@ -7,6 +7,9 @@
 <style>{{ css|safe }}</style>
 </head>
 <body>
+{%- macro usd(value, available=true) -%}
+  {%- if available -%}${{ "%.4f"|format(value) }}{%- else -%}N/A{%- endif -%}
+{%- endmacro -%}
 {%- macro pct(value, digits=1) -%}
   {%- if value is none -%}—{%- else -%}{{ ("%+." ~ digits ~ "f")|format(value) }}%{%- endif -%}
 {%- endmacro -%}
@@ -255,7 +258,7 @@
       {% if suite_name %}<span class="pill">suite {{ suite_name }}</span>{% endif %}
       <span class="pill">{{ n_examples }} examples · {{ n_calls }} calls</span>
       {% if samples_per_example > 1 %}<span class="pill" title="Each (prompt, example) was sent to each model this many times; every score below is the mean over its samples, and the paired tests still run over examples, not samples">{{ samples_per_example }} samples per example</span>{% endif %}
-      <span class="pill">${{ "%.4f"|format(total_cost_usd) }} total</span>
+      <span class="pill">{{ usd(total_cost_usd, not unpriced) }} total</span>
     </div>
     <p class="hdr-suite">{{ suite_path }}</p>
   </header>
@@ -387,20 +390,23 @@
       <div class="card">
         <span class="eyebrow">Economics</span>
         <div class="hero-value">
-          <span class="big mono {{ tone_of(cost_delta_pct) }}">{{ pct(cost_delta_pct) }}</span>
+          <span class="big mono {{ tone_of(cost_delta_pct) }}">{{ "N/A" if unpriced else pct(cost_delta_pct) }}</span>
           <span class="unit">cost</span>
         </div>
         <p>
-          Total ${{ "%.4f"|format(source_cost_usd) }} → ${{ "%.4f"|format(target_cost_usd) }}.
-          Latency {{ pct(latency_delta_pct) }}.
+          Total {{ usd(source_cost_usd, "source" not in unpriced) }} → {{ usd(target_cost_usd, "target" not in unpriced) }}.
+          {% if unpriced %}Pricing unavailable for {{ unpriced|sort|join(" and ") }}.{% endif %}
+          {% if timing %}{{ timing }}.{% endif %}
+          {% if timing and timing != "Live latency" %}The budget uses original timings for cached calls.{% endif %}
+          {% if latency_delta_pct is not none %}Live mean latency {{ pct(latency_delta_pct) }}.{% endif %}
           {%- set cost_cap = budget_limit(budgets, "max_cost_increase") -%}
           {%- set lat_cap = budget_limit(budgets, "max_latency_increase") -%}
           {% if cost_cap and lat_cap %}
             {# The ceilings are judged per example, latency on the typical
                one, so the run-wide figures above are not what they held to. #}
-            {{ "Both inside" if cost_cap.passed and lat_cap.passed else "Ceilings" }}
+            {{ "Both inside" if not unpriced and cost_cap.passed and lat_cap.passed and cost_cap.get("conclusive", true) and lat_cap.get("conclusive", true) else "Ceilings" }}
             +{{ "%.0f"|format(cost_cap.allowed * 100) }}% cost / +{{ "%.0f"|format(lat_cap.allowed * 100) }}% latency,
-            judged per example: cost {{ budget_change(cost_cap) }}, latency {{ budget_change(lat_cap) }} for the typical example.
+            judged per example: cost {{ "N/A" if unpriced else budget_change(cost_cap) }}, latency {{ budget_change(lat_cap) }} for the typical example.
           {% endif %}
         </p>
       </div>
@@ -421,7 +427,7 @@
       </div>
       <div class="strip-cell">
         <span class="eyebrow">Total cost</span>
-        <span class="strip-value">${{ "%.4f"|format(total_cost_usd) }}</span>
+        <span class="strip-value">{{ usd(total_cost_usd, not unpriced) }}</span>
       </div>
       <div class="strip-cell">
         <span class="eyebrow">Latency Δ</span>
@@ -434,7 +440,7 @@
     </div>
 
 {% if decision %}
-{% set failed_budgets = budgets|rejectattr("passed")|list %}
+{% set failed_budgets = budgets|rejectattr("passed")|rejectattr("conclusive", "false")|list %}
 {% if failed_budgets or decision.recommendations or decision.failure_categories %}
     <div class="split">
       <div class="panel pad" style="display:flex;flex-direction:column;gap:12px">
@@ -456,7 +462,7 @@
       {% set top_count = decision.failure_categories|map(attribute="count")|max %}
       <div class="panel">
         <div class="cause-head">
-          <span class="eyebrow">Top regression causes</span>
+          <span class="eyebrow">Most common findings</span>
           <span class="eyebrow">Count</span>
         </div>
         {% for row in decision.failure_categories %}
@@ -501,7 +507,7 @@
                 </span>
               </td>
               <td class="muted">{{ row.scope }}</td>
-              <td class="num bad">{{ fmt_budget(row.name, row.observed) }}</td>
+              <td class="num bad">{{ "N/A" if unpriced and row.name == "max_cost_increase" else fmt_budget(row.name, row.observed) }}</td>
               <td class="num">{{ "≥" if row.name.startswith("min_") else "≤" }} {{ fmt_budget(row.name, row.allowed) }}</td>
             </tr>
           {% endfor %}
@@ -674,9 +680,9 @@
               <td class="num {{ "bad" if r.failed_calls else "faint" }}">{{ r.failed_calls }}</td>
               <td class="num {{ "warn" if r.truncated_calls else "faint" }}">{{ r.truncated_calls }}</td>
               <td class="num {{ "warn" if r.empty_output_calls else "faint" }}">{{ r.empty_output_calls }}</td>
-              <td class="num {{ "bad" if is_target and r.total_cost_usd > section.economics.source.total_cost_usd else "" }}">${{ "%.4f"|format(r.total_cost_usd) }}</td>
-              <td class="num {{ "bad" if is_target and r.latency_ms_avg > section.economics.source.latency_ms_avg else "" }}" title="{{ "%.0f"|format(r.latency_ms_avg) }} ms">{{ latency(r.latency_ms_avg, r.live_calls) }}</td>
-              <td class="num {{ "bad" if is_target and r.latency_ms_p95 > section.economics.source.latency_ms_p95 else "" }}" title="{{ "%.0f"|format(r.latency_ms_p95) }} ms">{{ latency(r.latency_ms_p95, r.live_calls) }}</td>
+              <td class="num {{ "bad" if is_target and not unpriced and r.total_cost_usd > section.economics.source.total_cost_usd else "" }}">{{ usd(r.total_cost_usd, r.pricing_available) }}</td>
+              <td class="num {{ "bad" if is_target and r.latency_ms_avg > section.economics.source.latency_ms_avg else "" }}" {% if r.live_calls %}title="{{ "%.0f"|format(r.latency_ms_avg) }} ms"{% endif %}>{{ latency(r.latency_ms_avg, r.live_calls) }}</td>
+              <td class="num {{ "bad" if is_target and r.latency_ms_p95 > section.economics.source.latency_ms_p95 else "" }}" {% if r.live_calls %}title="{{ "%.0f"|format(r.latency_ms_p95) }} ms"{% endif %}>{{ latency(r.latency_ms_p95, r.live_calls) }}</td>
               <td class="num">{{ "{:,}".format(r.total_input_tokens) }}</td>
               <td class="num {{ "bad" if is_target and r.total_output_tokens > section.economics.source.total_output_tokens else "" }}">{{ "{:,}".format(r.total_output_tokens) }}</td>
             </tr>
@@ -714,7 +720,7 @@
                  narrow column pushes every other row taller. #}
               <td class="chip">{{ row.tags|join(" · ") }}</td>
               <td class="num {{ "bad" if row.latency_comparable and row.delta_latency_ms > 0 else "muted" }}">{% if row.latency_comparable %}{{ "%+.1f"|format(row.delta_latency_ms / 1000.0) }} s{% else %}<span class="faint" title="One side was a cache hit, so latency isn't comparable">—</span>{% endif %}</td>
-              <td class="num {{ "bad" if row.delta_cost_usd > 0 else "muted" }}">{% if row.delta_cost_usd >= 0 %}+${{ "%.4f"|format(row.delta_cost_usd) }}{% else %}-${{ "%.4f"|format(-row.delta_cost_usd) }}{% endif %}</td>
+              <td class="num {{ "bad" if not unpriced and row.delta_cost_usd > 0 else "muted" }}">{% if unpriced %}N/A{% elif row.delta_cost_usd >= 0 %}+${{ "%.4f"|format(row.delta_cost_usd) }}{% else %}-${{ "%.4f"|format(-row.delta_cost_usd) }}{% endif %}</td>
               <td>
                 {%- if row.worst_delta_score is none %}<span class="faint mono">—</span>
                 {%- elif row.worst_delta_score == 0 %}<span class="delta-value ok">±0.00</span>

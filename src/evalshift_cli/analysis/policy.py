@@ -556,9 +556,6 @@ def evaluate_migration_policy(
         if verdict == "inconclusive":
             reason = _inconclusive_reason(gating_budgets, n=overall.n_records)
         elif verdict == "fail":
-            # A budget breach is named by the budget table and the hero's
-            # "N of M" line; a fail on severity alone has neither, and read
-            # "7 of 7 budgets within policy" under FAIL.
             reason = _severity_reason(overall_comparisons, gating_budgets)
         else:
             reason = None
@@ -570,6 +567,19 @@ def evaluate_migration_policy(
         # and a broken trace rule is not softened by any of them.
         verdict = "fail"
         reason = _invariant_reason(invariant_breaches)
+
+    if verdict == "fail":
+        # A category count also includes advisory records. Only a confirmed
+        # budget breach belongs in the decision, including slice-only limits.
+        breaches = [
+            budget_breach_reason(b)
+            for b in gating_budgets
+            if not b.passed and b.conclusive and b.name != "max_invariant_violations"
+        ]
+        if breaches:
+            if reason:
+                breaches.append(reason)
+            reason = " ".join(breaches)
 
     if policy.fail_on_dropped_params and dropped_params:
         # An explicit opt-in, so it overrides every other verdict including a
@@ -1157,6 +1167,9 @@ def _zero_valued_call_warnings(calls: list[Call]) -> list[str]:
             continue
         if _has_measured_ratio(calls, field=call_field):
             continue
+        if call_field == "cost_usd" and _missing_price(calls):
+            out.append("Pricing unavailable for recorded tokens. The cost change is N/A.")
+            continue
         n = len(_example_pairs(calls, field=call_field))
         pairs = f"{n} example pair{'' if n == 1 else 's'}"
         what = (
@@ -1401,6 +1414,25 @@ def _invariant_reason(breaches: list[BudgetResult]) -> str:
         "migration_policy.max_invariant_violations. Trace rules are assertions, so no "
         "sample size softens them."
     )
+
+
+def budget_breach_reason(budget: BudgetResult) -> str:
+    """Describe the stored observation and its bound in the configured units."""
+    name = budget.name
+    label = BUDGET_LABELS.get(name, name.replace("_", " ").capitalize())
+    scope = "" if budget.scope == "overall" else f" in the '{budget.scope}' slice"
+    if name in _COUNT_BUDGETS:
+        return f"{label}{scope} reached {budget.observed:g}, above the limit of {budget.allowed:g}."
+    actual = f"{round(100 * budget.observed, 2):g}%"
+    limit = f"{round(100 * budget.allowed, 2):g}%"
+    if actual == limit:
+        # Keep a close call visible even when both values round to the same percent.
+        actual, limit = f"{budget.observed:.6%}", f"{budget.allowed:.6%}"
+    if name in _CALL_RATIO_FIELDS:
+        subject = "Latency" if name == "max_latency_increase" else "Cost"
+        return f"{subject}{scope} increased by {actual}, above the {limit} limit."
+    bound = f"below the {limit} minimum" if name.startswith("min_") else f"above the {limit} limit"
+    return f"{label}{scope} reached {actual}, {bound}."
 
 
 def _severity_reason(
@@ -1884,6 +1916,7 @@ def _has_measured_ratio(calls: list[Call], *, field: str) -> bool:
     pairing alone reports it as a confident "the target did not cost more" for
     a quantity nobody ever priced.
 
+    Any paired token usage without a recorded price is also unmeasured.
     Both-sides-zero is therefore treated as **unmeasured**. ``Call.cost_usd``
     is ``0.0`` both when a model is unpriced and when it is genuinely free, and
     nothing else in the record separates them, so a genuinely free pair is
@@ -1895,8 +1928,21 @@ def _has_measured_ratio(calls: list[Call], *, field: str) -> bool:
     :func:`_ratio_pairs`, so the flag can never disagree with the number it
     describes.
     """
+    if field == "cost_usd" and _missing_price(calls):
+        return False
     pairs = _ratio_pairs(calls, field=field)
     return any(source > 0 or target > 0 for source, target in pairs)
+
+
+def _missing_price(calls: list[Call]) -> bool:
+    """A zero with usage on a paired call cannot establish a saving or an increase."""
+    answered = {(c.prompt_id, c.example_id, c.role) for c in calls if c.error is None}
+    return any(
+        c.error is None
+        and not c.price_recorded
+        and (c.prompt_id, c.example_id, "target" if c.role == "source" else "source") in answered
+        for c in calls
+    )
 
 
 def _relative_change(calls: list[Call], *, field: str) -> float:
@@ -1925,7 +1971,7 @@ def _relative_change(calls: list[Call], *, field: str) -> float:
     clean zero.
     """
     pairs = _ratio_pairs(calls, field=field)
-    if not pairs:
+    if not pairs or (field == "cost_usd" and _missing_price(calls)):
         return 0.0
     if field == "latency_ms":
         logs = sorted(math.log(target / source) for source, target in pairs)
@@ -1948,6 +1994,7 @@ __all__ = [
     "MigrationVerdict",
     "PolicyMetricSummary",
     "SliceDecision",
+    "budget_breach_reason",
     "evaluate_migration_policy",
     "gating_budget_results",
     "inconclusive_decision",
