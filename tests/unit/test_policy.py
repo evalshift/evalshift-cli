@@ -1460,6 +1460,32 @@ class TestZeroValuedCallBudgets:
             calls=calls,
         )
 
+    def test_budget_failure_explains_latency_and_limit(self) -> None:
+        decision = self._decision(
+            calls=[
+                _call(example_id="e1", role="source", cost_usd=1.0, latency_ms=10000, cached=True),
+                _call(example_id="e1", role="target", cost_usd=1.0, latency_ms=13008, cached=True),
+            ]
+        )
+        assert decision.verdict == "fail"
+        assert decision.reason == "Latency increased by 30.08%, above the 30% limit."
+
+    def test_missing_one_price_with_usage_is_unmeasured(self) -> None:
+        for missing in ("source", "target"):
+            calls = [
+                _call(
+                    example_id="e1",
+                    role=role,
+                    cost_usd=0.0 if role == missing else 1.0,
+                    latency_ms=100,
+                ).model_copy(update={"input_tokens": 75})
+                for role in ("source", "target")
+            ]
+            decision = self._decision(calls=calls)
+            assert decision.verdict != "fail"
+            assert not _budgets(decision)["max_cost_increase"].conclusive
+            assert decision.overall.cost_increase_rate == 0.0
+
     def _unpriced_calls(self) -> list[Call]:
         return [
             _call(example_id="e1", role="source", cost_usd=0.0, latency_ms=0),
@@ -3507,13 +3533,15 @@ class TestSeverityDrivenFailReason:
         assert "b.two regressed at high severity" in decision.reason
         assert "c.three" not in decision.reason
 
-    def test_a_budget_breach_keeps_the_budget_line(self) -> None:
+    def test_a_budget_breach_names_the_failed_checks(self) -> None:
         decision = _decide(
             [_record(example_id=f"ex{i}", delta=-0.5) for i in range(30)],
             comparisons=[_comparison(severity="critical")],
         )
         assert decision.verdict == "fail"
-        assert decision.reason is None
+        assert decision.reason is not None
+        assert "Overall regression rate" in decision.reason
+        assert "Equivalent-or-better rate" in decision.reason
 
     def test_a_pass_has_no_reason(self) -> None:
         decision = _decide(self._clean_records(), comparisons=[_comparison(severity="none")])

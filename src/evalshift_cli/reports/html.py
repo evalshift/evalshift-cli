@@ -15,7 +15,13 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from evalshift_cli.analysis.policy import BUDGET_LABELS, BUDGET_MEANINGS
+from evalshift_cli.analysis.policy import (
+    BUDGET_LABELS,
+    BUDGET_MEANINGS,
+    MigrationDecision,
+    budget_breach_reason,
+    gating_budget_results,
+)
 from evalshift_cli.analysis.statistics import (
     AXIS_NOTE_PREFIX,
     NEGLIGIBLE_EFFECT,
@@ -529,7 +535,27 @@ def _run_role_totals(sections: Sequence[Any]) -> dict[str, dict[str, float]]:
     return totals
 
 
-def _budget_tally(budgets: Sequence[Mapping[str, Any]]) -> tuple[int, int, int]:
+def _display_decision(decision: dict[str, Any] | None, *, unpriced: bool) -> dict[str, Any] | None:
+    """Explain old failures using only the saved decision, leaving the artifact intact."""
+    if not decision or decision.get("verdict") != "fail" or decision.get("reason"):
+        return decision
+    try:
+        stored = MigrationDecision.from_dict(decision)
+    except ValueError:
+        return decision
+    reasons = [
+        "The original cost check failed with incomplete pricing."
+        if unpriced and b.name == "max_cost_increase"
+        else budget_breach_reason(b)
+        for b in gating_budget_results(stored)
+        if not b.passed and b.conclusive
+    ]
+    return {**decision, "reason": " ".join(reasons)} if reasons else decision
+
+
+def _budget_tally(
+    budgets: Sequence[Mapping[str, Any]], *, unpriced: bool = False
+) -> tuple[int, int, int]:
     """Return ``(passed, total, unmeasured)`` over a decision's budgets.
 
     A budget counted over an empty sample passes by default and measures
@@ -542,7 +568,7 @@ def _budget_tally(budgets: Sequence[Mapping[str, Any]]) -> tuple[int, int, int]:
     unmeasured = 0
     for budget in budgets:
         measured = bool(budget.get("conclusive", True)) or not budget.get("passed", False)
-        if not measured:
+        if not measured or (unpriced and budget.get("name") == "max_cost_increase"):
             unmeasured += 1
         elif budget.get("passed", False):
             passed += 1
@@ -622,8 +648,28 @@ def render_html(report: ReportData, *, insight: Insight | None = None) -> str:
     css = (_TEMPLATE_DIR / "report.css").read_text(encoding="utf-8")
 
     budgets = (report.migration_decision or {}).get("budget_results", [])
-    budgets_passed, budgets_total, budgets_unmeasured = _budget_tally(budgets)
     role_totals = _run_role_totals(report.prompt_sections)
+    unpriced = {
+        role
+        for role in ("source", "target")
+        if any(
+            not getattr(section.economics, role).pricing_available
+            for section in report.prompt_sections
+        )
+    }
+    budgets_passed, budgets_total, budgets_unmeasured = _budget_tally(
+        budgets, unpriced=bool(unpriced)
+    )
+    live_calls = sum(role["live_calls"] for role in role_totals.values())
+    successful = report.n_calls - report.failed_calls
+    timing = None
+    if successful > 0:
+        if report.cached_calls == successful:
+            timing = "Latency from cache"
+        elif live_calls < successful:
+            timing = "Live and cached latency"
+        else:
+            timing = "Live latency"
 
     return template.render(
         run_id=report.run_id,
@@ -638,7 +684,7 @@ def render_html(report: ReportData, *, insight: Insight | None = None) -> str:
         truncated_calls=report.truncated_calls,
         total_cost_usd=report.total_cost_usd,
         executive_summary=report.executive_summary,
-        migration_decision=report.migration_decision,
+        migration_decision=_display_decision(report.migration_decision, unpriced=bool(unpriced)),
         prompt_sections=report.prompt_sections,
         methodology_notes=report.methodology_notes,
         non_deterministic_models=report.non_deterministic_models,
@@ -649,7 +695,11 @@ def render_html(report: ReportData, *, insight: Insight | None = None) -> str:
         suite_name=report.suite_name or _suite_name(report.suite_path),
         source_cost_usd=role_totals["source"]["cost"],
         target_cost_usd=role_totals["target"]["cost"],
-        cost_delta_pct=_pct_delta(role_totals["source"]["cost"], role_totals["target"]["cost"]),
+        unpriced=unpriced,
+        timing=timing,
+        cost_delta_pct=None
+        if unpriced
+        else _pct_delta(role_totals["source"]["cost"], role_totals["target"]["cost"]),
         latency_delta_pct=_run_latency_delta_pct(role_totals),
         avg_score_delta=_avg_score_delta(report.executive_summary),
         headline=_headline_comparison(report.prompt_sections),

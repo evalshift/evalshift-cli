@@ -381,46 +381,26 @@ a measured breach fails conclusively.
 
 ### A cost ratio computed from zeroes is not a measurement
 
-`max_cost_increase` and `max_latency_increase` are ratios, so unlike the rate
-budgets their divisor is the *source* value, and that can itself be zero. The
-ratio falls back to `0.00` in two different situations, and `0.00` clears
-every budget:
+A missing price on either side makes the cost comparison unavailable. LiteLLM
+can report zero when its price table lacks the model. A zero cost alongside
+token usage cannot distinguish that case from a genuinely free call. EvalShift
+takes the conservative approach and displays **N/A** for the missing price,
+the combined total and the change. The known side stays visible.
 
-- **No example answered on both sides.** Every target call errored, or the run
-  has no calls at all. Reported as `conclusive: false`.
-- **Both sides recorded zero.** The models are not priced (LiteLLM returns
-  `cost_usd: 0.0` for an id it has no pricing for), or every call reported
-  `latency_ms: 0` for the same reason.
+The cost budget is unmeasured if any paired response has tokens without a
+recorded price, both sides total zero or no example has an answer on both
+sides. It carries a numeric placeholder of `0.00` and `conclusive: false`.
+A missing price alone cannot cause a cost failure. Other budgets still apply.
 
-Only the first was caught originally: the call lists in the second are
-non-empty, so a pairing check says "measured" and the row renders
-`observed 0.00, allowed 0.20, passed, conclusive` — a confident statement that
-the target does not cost more, about a cost nobody ever priced. Both are now
-`conclusive: false`.
+The report labels live, mixed and cached latency. Policy checks reuse the
+original timings on cached responses. The economics mean and p95 cover only
+fully live calls. For seven examples the paired latency budget discards the
+largest and smallest ratios and takes the geometric mean of the other five.
+Run `evalshift compare --no-cache` to measure again.
 
-`Call.cost_usd` is `0.0` both when a model is unpriced and when it is genuinely
-free, and no other field in the record separates them, so this deliberately
-marks a genuinely-free pair as unmeasured too. That trade is one-sided: a false
-confident pass on an unpriced migration is the failure mode worth avoiding, and
-it is not recoverable by the reader, while "could not tell" is — price the
-models, or read the raw calls.
-
-Because the flag alone cannot distinguish the two situations for a reader,
-`analyze` adds a line to the recommendations for the second one:
-
-```
-The cost increase budget could not be measured: both models recorded a cost
-of 0 on all 4 example pairs, so its observed 0.00 is a default, not a
-measurement.
-```
-
-The first situation stays silent: an empty `raw.jsonl` beside a
-`conclusive: false` already explains itself, the same don't-double-report rule
-the granularity warnings follow. The note is emitted once per run rather than
-once per scope, since slices are evaluated against the same run-level calls.
-
-Nothing else moves. The row still observes `0.00`, which clears its budget, so
-the verdict is unchanged; `conclusive` is the only field that differs.
+The verdict names confirmed budget breaches and their limits, including
+slice-specific failures. The most common finding can come from an advisory
+evaluator and need not be the cause of the verdict.
 
 ### Every budget reports the sample behind it
 

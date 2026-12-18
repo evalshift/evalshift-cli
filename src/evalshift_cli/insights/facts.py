@@ -297,9 +297,17 @@ def build_facts(
         # Each model's whole-run cost. "total" is in the key because the key
         # is all the model sees: unlabelled, these were narrated as "cost per
         # call increased from $0.1045 to $0.1056" on a run of 21 calls each.
-        "cost_source_total_usd": _usd(source.total_cost_usd),
-        "cost_target_total_usd": _usd(target.total_cost_usd),
-        "cost_delta_pct": _relative_pct(source.total_cost_usd, target.total_cost_usd),
+        "cost_source_total_usd": _usd(source.total_cost_usd)
+        if source.pricing_available
+        else NOT_AVAILABLE,
+        "cost_target_total_usd": _usd(target.total_cost_usd)
+        if target.pricing_available
+        else NOT_AVAILABLE,
+        "cost_delta_pct": (
+            _relative_pct(source.total_cost_usd, target.total_cost_usd)
+            if source.pricing_available and target.pricing_available
+            else NOT_AVAILABLE
+        ),
         # Latency averages cover only calls measured fully live on this run
         # (cache hits keep their original latency and are excluded via
         # ``Call.latency_replayed``). A role with no such call averages 0.0,

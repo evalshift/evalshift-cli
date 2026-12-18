@@ -666,7 +666,10 @@ def _slice_budget_run(
 def test_a_slice_budget_fail_names_the_slice_budget(sample_run: dict[str, Any]) -> None:
     run = _slice_budget_run(sample_run, extra=[])
     assert run["decision"].verdict == "fail"
-    assert run["decision"].reason is None
+    assert (
+        run["decision"].reason
+        == "Overall regression rate in the 'security' slice reached 100%, above the 0% limit."
+    )
 
     facts = build_facts(**run)
 

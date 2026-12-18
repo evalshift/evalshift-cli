@@ -1,7 +1,7 @@
 # evalshift (CLI) — complete reference for AI tools
 
 Canonical hosted copy: https://www.evalshift.dev/cli-llms-full.txt
-Package: evalshift (PyPI) | CLI entry point: evalshift | version: 1.8.0
+Package: evalshift (PyPI) | CLI entry point: evalshift | version: 1.8.1
 Python: >=3.11 | license: Apache-2.0 | status: stable
 Install: pip install evalshift   (or: uv pip install evalshift)
 
@@ -293,7 +293,7 @@ evalshift report RUN_ID [-c CONFIG] [--open] [--insights/--no-insights (default 
   report.html layout: header (run id, source->target, suite, examples/calls, spend) ->
   verdict / advisory-signal / economics panels -> six-cell run strip (examples, calls,
   failed/truncated, total cost, latency delta, mean score delta) -> recommendations +
-  top regression causes -> executive summary (one row per prompt, drawn from blocking
+  most common findings -> executive summary (one row per prompt, drawn from blocking
   evaluators; advisory ones only on a prompt nothing else scored) -> insights narrative ->
   "Trace rules broken" panel (only when the target broke a hand-written trace rule;
   blocking: false rows tagged advisory) -> one section per prompt (economics, per-example,
@@ -1365,6 +1365,9 @@ Verdicts: pass | conditional_pass | fail | inconclusive. Written to migration_de
   stays empty however many are added. The DIAGNOSIS is wider than the exclusion: `evaluate`
   separately grades the SOURCE side alone and prints a red "broken eval harness" row when the
   source failed >= 50% of >= 4 conformance rows (see evaluators.tool_selection above).
+- Confirmed budget breaches populate decision.reason with the observed value, limit and
+  scope. Findings may include advisory scores. The report labels live, mixed and cached
+  latency. Only the live mean and p95 exclude cache hits. Use compare --no-cache to refresh.
 - Cost/latency are compared PER EXAMPLE (analysis/policy.py::_relative_change). Calls grouped
   by (prompt_id, example_id); an example counts only when EACH side has >=1 error-free call,
   so an example one side failed leaves BOTH sides. samples_per_example > 1: each side
@@ -1384,7 +1387,10 @@ Verdicts: pass | conditional_pass | fail | inconclusive. Written to migration_de
   allowed, so only the gate is one-sided. PolicyMetricSummary cost_increase_rate /
   latency_increase_rate carry the same signed values. No interval: a bootstrap lower-bound
   rule would almost never fire at n~21.
-- Cost/latency ratios default to 0.00 twice over, and BOTH are conclusive: false. (1) No
+- A paired response with tokens and zero recorded cost leaves the cost budget unmeasured
+  even if the other model has a price. The numeric placeholder remains 0.00 with
+  conclusive: false. Reports show N/A for missing prices and dependent comparisons.
+- Two other cases default to 0.00 with conclusive: false. (1) No
   example has an error-free call on both sides (all target calls errored, or no calls at
   all). (2) Both sides recorded zero on every pair - unpriced models (LiteLLM returns cost_usd
   0.0 for an unpriced id, and latency_ms 0 alongside it). Case 2 has paired examples, so pairing alone called
